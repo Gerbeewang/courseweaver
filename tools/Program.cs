@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -11,7 +12,7 @@ using System.Windows.Forms;
 using System.Web.Script.Serialization;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
-[assembly: System.Reflection.AssemblyVersion("1.7.2.0")]
+[assembly: System.Reflection.AssemblyVersion("1.8.0.0")]
 
 internal static class CwDataDir
 {
@@ -132,6 +133,96 @@ internal static class CwDataDir
     }
 }
 
+// Cross-process global window-number allocator (guarantees unique 窗口 1 / 窗口 2 / 窗口 3 across separate EXE processes).
+internal static class WindowNumAllocator
+{
+    private static readonly Dictionary<int, FileStream> _heldLocks = new Dictionary<int, FileStream>();
+    private static readonly object _sync = new object();
+
+    public static int Acquire()
+    {
+        string lockDir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "mcp", "winnum_locks");
+        try { Directory.CreateDirectory(lockDir); } catch { }
+        lock (_sync)
+        {
+            for (int n = 1; n <= 999; n++)
+            {
+                if (_heldLocks.ContainsKey(n)) continue;
+                string lockFile = Path.Combine(lockDir, "winnum_" + n + ".lock");
+                try
+                {
+                    var fs = new FileStream(lockFile, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+                    _heldLocks[n] = fs;
+                    return n;
+                }
+                catch (IOException) { continue; }
+                catch (UnauthorizedAccessException) { continue; }
+            }
+            return (int)(Process.GetCurrentProcess().Id % 900 + 100);
+        }
+    }
+
+    public static void ReleaseOne(int n)
+    {
+        lock (_sync)
+        {
+            FileStream fs;
+            if (_heldLocks.TryGetValue(n, out fs))
+            {
+                _heldLocks.Remove(n);
+                try { fs.Close(); fs.Dispose(); } catch { }
+            }
+        }
+    }
+
+    public static void ReleaseAll()
+    {
+        lock (_sync)
+        {
+            foreach (var kv in _heldLocks) { try { kv.Value.Close(); kv.Value.Dispose(); } catch { } }
+            _heldLocks.Clear();
+        }
+    }
+}
+
+// Registry of live MainForm instances inside THIS process (for sibling reparent & close coordination).
+internal static class LiveForms
+{
+    private static readonly List<MainForm> _list = new List<MainForm>();
+    public static void Add(MainForm f) { lock (_list) { if (!_list.Contains(f)) _list.Add(f); } }
+    public static void Remove(MainForm f) { lock (_list) { _list.Remove(f); } }
+    public static List<MainForm> Snapshot()
+    {
+        lock (_list)
+        {
+            var alive = new List<MainForm>();
+            foreach (var f in _list)
+            {
+                try { if (f != null && !f.IsDisposed) alive.Add(f); } catch { }
+            }
+            return alive;
+        }
+    }
+
+    // Choose a target window (prefer non-minimized, has tabs, ideally the one with most recent activity) for command-line open -> new tab
+    public static MainForm FindPreferredHostForNewTab()
+    {
+        var all = Snapshot();
+        MainForm best = null;
+        foreach (var f in all)
+        {
+            try
+            {
+                if (!f.Visible || f.WindowState == FormWindowState.Minimized) continue;
+                if (f.TabCount >= 1) return f;
+                if (best == null) best = f;
+            }
+            catch { }
+        }
+        return best;
+    }
+}
+
 internal static class Program
 {
     private static string _nativeDir;
@@ -145,6 +236,98 @@ internal static class Program
     private static extern IntPtr LoadLibrary(string lpFileName);
 
     private static System.Threading.Mutex _singleInstanceMutex = null;
+    internal static string PendingAdoptJsonPath = null;
+
+    [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+    private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hWnd);
+    [DllImport("user32.dll")] private static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
+    private const uint WM_COPYDATA = 0x004A;
+    private const uint SMTO_ABORTIFHUNG = 0x0002;
+
+    private struct COPYDATASTRUCT
+    {
+        public IntPtr dwData;
+        public int cbData;
+        public IntPtr lpData;
+    }
+
+    internal static IntPtr FindAnyLiveWorkbenchWindow(IntPtr excludeHwnd)
+    {
+        IntPtr found = IntPtr.Zero;
+        EnumWindows(delegate(IntPtr hWnd, IntPtr lParam)
+        {
+            if (hWnd == excludeHwnd || !IsWindowVisible(hWnd)) return true;
+            var sb = new StringBuilder(256);
+            GetClassName(hWnd, sb, sb.Capacity);
+            string cls = sb.ToString();
+            if (!cls.StartsWith("WindowsForms10")) return true;
+            uint pid = 0; GetWindowThreadProcessId(hWnd, out pid);
+            try
+            {
+                var p = Process.GetProcessById((int)pid);
+                string pn = p.ProcessName ?? "";
+                if (pn.Contains("课件工作台") || pn.StartsWith("CoursewareWorkbench") || pn.Equals("Courseware", StringComparison.OrdinalIgnoreCase))
+                {
+                    // Exclude test-isolated workbench windows explicitly marked via SetProp("CW_TEST_ISOLATED")
+                    if (Environment.GetEnvironmentVariable("CW_ALLOW_MULTI_INSTANCE") != "1")
+                    {
+                        // Only check marker; normal user windows are never excluded by screen coordinates (multi-monitor negative X supported!).
+                    }
+                    if (GetPropRaw(hWnd, "CW_TEST_ISOLATED") != IntPtr.Zero) return true;
+                    found = hWnd; return false;
+                }
+            }
+            catch { }
+            return true;
+        }, IntPtr.Zero);
+        return found;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct RECT { public int Left, Top, Right, Bottom; }
+    [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr GetPropW(IntPtr hWnd, string lpString);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern bool SetPropW(IntPtr hWnd, string lpString, IntPtr hData);
+    private static IntPtr GetPropRaw(IntPtr hWnd, string name) { return GetPropW(hWnd, name); }
+
+    internal static bool SendIpcCommandToHost(IntPtr targetHwnd, string jsonCommand)
+    {
+        if (targetHwnd == IntPtr.Zero) return false;
+        byte[] bytes = Encoding.UTF8.GetBytes(jsonCommand + "\0");
+        IntPtr mem = Marshal.AllocHGlobal(bytes.Length);
+        try
+        {
+            Marshal.Copy(bytes, 0, mem, bytes.Length);
+            var cds = new COPYDATASTRUCT { dwData = new IntPtr(0x43575442), cbData = bytes.Length, lpData = mem };
+            int sz = Marshal.SizeOf(typeof(COPYDATASTRUCT));
+            IntPtr cdsPtr = Marshal.AllocHGlobal(sz);
+            try
+            {
+                Marshal.StructureToPtr(cds, cdsPtr, false);
+                IntPtr res;
+                return SendCopyDataRaw(targetHwnd, cdsPtr);
+            }
+            finally { Marshal.FreeHGlobal(cdsPtr); }
+        }
+        finally { Marshal.FreeHGlobal(mem); }
+        return true;
+    }
+
+
+
+    [DllImport("user32.dll", EntryPoint = "SendMessageTimeoutW", CharSet = CharSet.Unicode)]
+    private static extern IntPtr SendMessageTimeoutRaw(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam, uint fuFlags, uint uTimeout, out IntPtr lpdwResult);
+
+    private static string EscapeJsonStringForMain(string s) { if (s == null) return ""; return s.Replace("\\", "\\\\").Replace("\"", "\\\""); }
+
+    private static bool SendCopyDataRaw(IntPtr targetHwnd, IntPtr cdsPtr)
+    {
+        IntPtr res;
+        IntPtr r = SendMessageTimeoutRaw(targetHwnd, WM_COPYDATA, IntPtr.Zero, cdsPtr, SMTO_ABORTIFHUNG, 2500, out res);
+        return r != IntPtr.Zero && res.ToInt64() == 1;
+    }
 
     [DllImport("user32.dll")]
     internal static extern bool SetForegroundWindow(IntPtr hWnd);
@@ -159,29 +342,43 @@ internal static class Program
 
         AppDomain.CurrentDomain.AssemblyResolve += ResolveEmbeddedAssembly;
 
-        // Single-instance protection: if 课件工作台 is already running, activate its window instead of spawning a conflicting second browser instance.
-        // Multi-window support by default: every EXE launch opens its own window with isolated state and its own MCP port.
-        bool createdNew = true;
-        bool forceSingle = Environment.GetEnvironmentVariable("CW_SINGLE_INSTANCE") == "1";
-        _singleInstanceMutex = new System.Threading.Mutex(false, "Local_CoursewareWorkbench_SingleInstance_Mutex", out createdNew);
-        if (forceSingle && Environment.GetEnvironmentVariable("CW_ALLOW_MULTI_INSTANCE") != "1")
+        // Parse startup flags: --new-window forces a separate OS window; --tab=<hwnd> merges into that specific window handle.
+        bool forceNewWindow = Environment.GetEnvironmentVariable("CW_SINGLE_INSTANCE") == "1";
+        string forceHostHwnd = "";
+        string explicitNewPid = "";
+        var cleanArgs = new List<string>();
+        foreach (string a in args ?? new string[0])
+        {
+            if (string.IsNullOrEmpty(a)) continue;
+            if (string.Equals(a, "--new-window", StringComparison.OrdinalIgnoreCase)) forceNewWindow = true;
+            else if (a.StartsWith("--host-hwnd=", StringComparison.OrdinalIgnoreCase)) forceHostHwnd = a.Substring(12).Trim();
+            else if (a.StartsWith("--adopt-json=", StringComparison.OrdinalIgnoreCase)) Program.PendingAdoptJsonPath = a.Substring(14).Trim('"');
+            else cleanArgs.Add(a);
+        }
+        bool allowTestMulti = Environment.GetEnvironmentVariable("CW_ALLOW_MULTI_INSTANCE") == "1";
+        // User's browser model: double-clicking EXE or opening an HTML merges as a tab into an existing window
+        // (unless they explicitly ask for a new window via 拆出为独立窗口 / --new-window, or tests isolate via CW_ALLOW_MULTI_INSTANCE).
+        if (!forceNewWindow && !allowTestMulti)
         {
             try
             {
-                foreach (var p in System.Diagnostics.Process.GetProcessesByName("课件工作台"))
+                IntPtr targetHwnd = IntPtr.Zero;
+                if (!string.IsNullOrEmpty(forceHostHwnd)) targetHwnd = new IntPtr(long.Parse(forceHostHwnd));
+                if (targetHwnd == IntPtr.Zero) targetHwnd = FindAnyLiveWorkbenchWindow(IntPtr.Zero);
+
+                if (targetHwnd != IntPtr.Zero)
                 {
-                    if (p.Id != Process.GetCurrentProcess().Id && p.MainWindowHandle != IntPtr.Zero)
-                    {
-                        ShowWindow(p.MainWindowHandle, 9); // SW_RESTORE
-                        SetForegroundWindow(p.MainWindowHandle);
-                        // If user double-clicked with a file path argument, forward it? Simpler: existing window opens.
-                        break;
-                    }
+                    string openTarget = (cleanArgs.Count > 0) ? Path.GetFullPath(cleanArgs[0]) : "";
+                    string cmdJson = "{\"type\":\"openInHost\",\"hwnd\":" + targetHwnd.ToInt64() + ",\"path\":\"" + EscapeJsonStringForMain(openTarget) + "\"}";
+                    bool delivered = SendIpcCommandToHost(targetHwnd, cmdJson);
+                    if (delivered) return; // Host window handles it as a new tab; this launcher process exits cleanly.
                 }
             }
             catch { }
-            return;
         }
+
+        bool _unusedNewMutexDummy;
+        _singleInstanceMutex = new System.Threading.Mutex(false, "Local_CoursewareWorkbench_SingleInstance_Mutex_" + Guid.NewGuid().ToString("N"), out _unusedNewMutexDummy);
 
         // Extract native WebView2Loader.dll BEFORE any WebView2 type is JIT-loaded.
         string rootDir = CwDataDir.RuntimeRoot();
@@ -245,9 +442,17 @@ internal static class Program
 
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
+        Application.AddMessageFilter(new WorkbenchShortcutMessageFilter());
 
-        string openFile = (args != null && args.Length > 0) ? args[0] : null;
-        Application.Run(new MainForm(webDir, openFile));
+        string openFile = (cleanArgs != null && cleanArgs.Count > 0) ? cleanArgs[0] : null;
+        string initialAdopt = Program.PendingAdoptJsonPath;
+        Program.PendingAdoptJsonPath = null;
+        var mainForm = new MainForm(webDir, openFile);
+        if (!string.IsNullOrEmpty(initialAdopt))
+        {
+            mainForm.QueueAdoptJsonFile(initialAdopt);
+        }
+        Application.Run(mainForm);
     }
 
     private static Assembly ResolveEmbeddedAssembly(object sender, ResolveEventArgs args)
@@ -338,25 +543,107 @@ internal static class Program
     }
 }
 
+
+// WinForms message-pump level shortcut interceptor: catches Ctrl+T / Ctrl+W / Ctrl+Tab / Ctrl+1..9
+// regardless of whether focus is in the native tab strip or inside a child WebView2 renderer.
+internal sealed class WorkbenchShortcutMessageFilter : IMessageFilter
+{
+    [DllImport("user32.dll")] private static extern short GetKeyState(int nVirtKey);
+
+    public bool PreFilterMessage(ref Message m)
+    {
+        const int WM_KEYDOWN = 0x0100;
+        const int WM_SYSKEYDOWN = 0x0104;
+        if (m.Msg != WM_KEYDOWN && m.Msg != WM_SYSKEYDOWN) return false;
+        if ((GetKeyState(0x11) & 0x8000) == 0) return false; // Ctrl not held
+
+        IntPtr hwnd = m.HWnd;
+        MainForm targetForm = null;
+        foreach (var f in LiveForms.Snapshot())
+        {
+            try
+            {
+                if (f.IsDisposed) continue;
+                IntPtr fh = f.Handle;
+                IntPtr cur = hwnd;
+                while (cur != IntPtr.Zero)
+                {
+                    if (cur == fh) { targetForm = f; break; }
+                    cur = GetParent(cur);
+                }
+                if (targetForm != null) break;
+            }
+            catch { }
+        }
+        if (targetForm == null) return false;
+
+        int vk = (int)m.WParam.ToInt64();
+        bool shift = (GetKeyState(0x10) & 0x8000) != 0;
+        if (vk == 'T' && !shift) { targetForm.BeginInvoke(new Action(delegate { var __ = targetForm.OpenBlankTabPublic(); })); return true; }
+        if (vk == 'W' && !shift) { targetForm.BeginInvoke(new Action(delegate { targetForm.CloseActiveTabPublic(); })); return true; }
+        if (vk == 0x09) { targetForm.BeginInvoke(new Action(delegate { targetForm.CycleTabsPublic(shift ? -1 : 1); })); return true; }
+        if (vk >= 0x31 && vk <= 0x39) { int idx = vk - 0x31; targetForm.BeginInvoke(new Action(delegate { targetForm.ActivateTabIndexPublic(idx); })); return true; }
+        return false;
+    }
+
+    [DllImport("user32.dll")] private static extern IntPtr GetParent(IntPtr hWnd);
+}
+
 internal sealed class MainForm : Form
 {
-    [DllImport("user32.dll")]
-    private static extern int GetDpiForSystem();
+    // Per-tab state: each tab owns its own WebView2 instance (full isolation of undo history, notes, scroll & zoom).
+    internal sealed class TabItem
+    {
+        public string TabId;
+        public MainForm HostForm;
+        public WebView2 WebView;
+        public System.Net.HttpListener BridgeListener;
+        public bool BridgeListenerRunning = false;
+        public int BridgeListenerPort = 0;
+        public string Title = "新标签页";
+        public string InitialFile;
+        public string PendingContent, PendingName, PendingPath;
+        public bool PendingConfirm = false;
+        public bool BridgeReady = false;
+        public bool NavDone = false;
+        public string RegFilePath = "";
+        public bool IsClosing = false;
+        public bool DiscardApproved = false;
+        public bool TabExitPromptActive = false;
+        public bool WindowExitPromptActive = false;
+        public Panel TabButtonPanel;
+    }
 
+    private readonly List<TabItem> _tabs = new List<TabItem>();
+    private TabItem _activeTab = null;
+    private int _tabSerial = 0;
+    private int _winNum = 1;
+    private string _winNumId = "w1-0000";
+    private static readonly object _idLock = new object();
+
+    [DllImport("user32.dll")] private static extern short GetKeyState(int nVirtKey);
+    [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(Point pt);
+
+    private Panel _tabStrip;
+    private int _stripHeight = 38;
     private const string VirtualHost = "editor.local";
+    private static CoreWebView2Environment _sharedEnv = null;
+    private static bool _envCreating = false;
+
+    [DllImport("user32.dll")] private static extern int GetDpiForSystem();
+
     private readonly string _webDir;
     private readonly string _initialFile;
-    private string _windowId;
-    private static int _nextWindowSeq = 0;
+    private readonly string _windowId; // window-level unique handle id (not reused across windows)
     private string _windowRegFile;
     private readonly JavaScriptSerializer _json = new JavaScriptSerializer();
-    private WebView2 _webView;
+    private WebView2 _webView; // always points to the ACTIVE tab's WebView2 (for legacy helpers)
     private string _lastSaveDir;
     private string _lastOpenDir;
     private string _currentSavePath;
     private string _currentProjectPath;
     private bool _saveDialogOpen;
-    private bool _webBridgeReady;
+    private bool _webBridgeReady; // active tab bridge-ready mirror
     private string _pendingOpenContent, _pendingOpenName, _pendingOpenPath;
     private bool _pendingOpenConfirm;
     private FileSystemWatcher _watcher;
@@ -368,17 +655,32 @@ internal sealed class MainForm : Form
     public int BridgePort { get; private set; }
     public bool BridgeRunning { get { return _bridgeRunning; } }
     private int _mcpReqSeq = 0;
-    private readonly Dictionary<string, System.Threading.Tasks.TaskCompletionSource<string>> _pendingMcpCalls = new Dictionary<string, System.Threading.Tasks.TaskCompletionSource<string>>();
+    private static readonly Dictionary<string, System.Threading.Tasks.TaskCompletionSource<string>> _pendingMcpCalls = new Dictionary<string, System.Threading.Tasks.TaskCompletionSource<string>>();
+    private static readonly object _mcpCallsLock = new object();
     private bool _forceClose;
     private bool _f11;
     private bool _sessionEnding;
     private string _pendingDownloadKind = "";
     private int _pendingDownloadTick;
     private string _pendingDownloadName = "";
+    private TabItem _watchTab = null;
+    private TabItem _downloadTab = null;
+    private string _adoptJsonPathQueued = null;
+    private bool _suppressInitialBlankTab = false;
+    internal bool _isTestIsolated = false;
+    private bool _winNumLockHeld = false;
+
+    public int WinNum { get { return _winNum; } }
+    public int TabCount { get { return _tabs.Count; } }
+    public string CurrentWinId { get { return _winNumId; } }
 
     public MainForm(string webDir, string initialFile)
     {
-        lock (typeof(MainForm)) { _nextWindowSeq++; _windowId = "w" + _nextWindowSeq + "-" + Guid.NewGuid().ToString("N").Substring(0, 4); }
+        _winNum = WindowNumAllocator.Acquire();
+        _winNumLockHeld = true;
+        _winNumId = "w" + _winNum + "-" + Guid.NewGuid().ToString("N").Substring(0, 4);
+        _windowId = _winNumId;
+        _stripHeight = (int)Math.Round(38.0 * GetDpiForSystem() / 96.0);
         try { Program.SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch { }
 
         _webDir = webDir;
@@ -389,10 +691,8 @@ internal sealed class MainForm : Form
         _lastSaveDir = desktop;
         _lastOpenDir = desktop;
 
-        Text = "课件工作台";
+        Text = "课件工作台 [窗口 " + _winNum + "]";
         Rectangle wa = Screen.PrimaryScreen.WorkingArea;
-        // Size in physical pixels so the WebView2 CSS viewport is wide enough for the 3-column desktop layout
-        // even on high-DPI screens (e.g. 175% scaling). Aim for >=1200 CSS px when the display allows it.
         int dpi = GetDpiForSystem();
         if (dpi < 96) dpi = 96;
         {
@@ -401,9 +701,9 @@ internal sealed class MainForm : Form
             Width = Math.Min(wa.Width, Math.Max(1100, desiredPhysW));
             Height = Math.Min(wa.Height, Math.Max(700, desiredPhysH));
         }
-        MinimumSize = new Size(Math.Min(wa.Width, 960), Math.Min(wa.Height, 640));
+        MinimumSize = new Size(Math.Min(wa.Width, 860), Math.Min(wa.Height, 560));
         StartPosition = FormStartPosition.CenterScreen;
-        BackColor = Color.FromArgb(237, 241, 239);
+        BackColor = Color.FromArgb(255, 255, 255);
 
         try
         {
@@ -412,27 +712,91 @@ internal sealed class MainForm : Form
         }
         catch { }
 
-        _webView = new WebView2
-        {
-            Dock = DockStyle.Fill,
-            DefaultBackgroundColor = Color.FromArgb(237, 241, 239)
-        };
-        Controls.Add(_webView);
+        // Native browser-like tab strip docked at top of window
+        _tabStrip = new DoubleBufferedPanel();
+        _tabStrip.Dock = DockStyle.Top;
+        _tabStrip.Height = _stripHeight;
+        _tabStrip.BackColor = Color.FromArgb(238, 243, 240);
+        _tabStrip.AllowDrop = true;
+        _tabStrip.MouseDown += TabStrip_MouseDown;
+        _tabStrip.MouseUp += TabStrip_MouseUp;
+        _tabStrip.MouseMove += TabStrip_MouseMove;
+        _tabStrip.MouseDoubleClick += TabStrip_MouseDoubleClick;
+        _tabStrip.MouseLeave += TabStrip_MouseLeave;
+        _tabStrip.Paint += delegate(object s, PaintEventArgs pe) { DrawTabStripGraphics(pe.Graphics); };
+        Controls.Add(_tabStrip);
+
         Microsoft.Win32.SystemEvents.SessionEnding += delegate { _sessionEnding = true; };
+        LiveForms.Add(this);
+        _isTestIsolated = Environment.GetEnvironmentVariable("CW_ALLOW_MULTI_INSTANCE") == "1";
+        KeyPreview = true;
+        KeyDown += delegate(object s, KeyEventArgs e) { HandleFormShortcut(e); };
     }
 
-    protected override async void OnShown(EventArgs e)
+    private sealed class DoubleBufferedPanel : Panel
     {
-        base.OnShown(e);
+        public DoubleBufferedPanel() { this.DoubleBuffered = true; this.SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true); }
+    }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern bool SetPropW(IntPtr hWnd, string lpString, IntPtr hData);
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        try { if (_isTestIsolated) SetPropW(Handle, "CW_TEST_ISOLATED", new IntPtr(1)); } catch { }
+    }
+
+    protected override void OnClosed(EventArgs e)
+    {
+        LiveForms.Remove(this);
+        foreach (var t in _tabs.ToArray())
+        {
+            try { DeleteTabRegFile(t); } catch { }
+            try { if (t.WebView != null) t.WebView.Dispose(); } catch { }
+        }
+        if (_winNumLockHeld) { try { WindowNumAllocator.ReleaseOne(_winNum); } catch { } _winNumLockHeld = false; }
+        // Also delete legacy window registries belonging to this winNum so next window can reuse number immediately
         try
         {
-            // First-launch data storage prompt is shown in the web UI (unified app dialog style) after core loads.
-            // Until user chooses a folder, browser profile runs in an ephemeral temp folder (auto-cleaned on exit) -> zero C: cache.
+            string portsDir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "mcp", "ports");
+            if (Directory.Exists(portsDir))
+                foreach (string fp in Directory.GetFiles(portsDir, "*.json"))
+                {
+                    try
+                    {
+                        string t = File.ReadAllText(fp, Encoding.UTF8);
+                        if (t.Contains("\"winNum\":" + _winNum + ",") || t.Contains("\"winNum\":" + _winNum + "}")) File.Delete(fp);
+                    }
+                    catch { }
+                }
+        }
+        catch { }
+        base.OnClosed(e);
+    }
 
+    private async System.Threading.Tasks.Task<CoreWebView2Environment> EnsureSharedEnvAsync()
+    {
+        if (_sharedEnv != null) return _sharedEnv;
+        bool amLeader = false;
+        lock (typeof(MainForm))
+        {
+            if (_sharedEnv != null) return _sharedEnv;
+            if (!_envCreating) { _envCreating = true; amLeader = true; }
+        }
+        if (!amLeader)
+        {
+            for (int w = 0; w < 200 && _sharedEnv == null; w++)
+            {
+                await System.Threading.Tasks.Task.Delay(100);
+                if (_sharedEnv != null) return _sharedEnv;
+            }
+        }
+        try
+        {
+            if (_sharedEnv != null) return _sharedEnv;
             string primaryProfile = CwDataDir.BrowserProfileDir();
             string dataRootForSess = CwDataDir.Get();
             string sessBase = !string.IsNullOrEmpty(dataRootForSess) ? Path.Combine(dataRootForSess, "SessionProfiles") : Path.Combine(Path.GetTempPath(), "CW_SessTemp");
-
             CoreWebView2Environment env = null;
             Exception lastErr = null;
             string[] candidates = new string[] {
@@ -446,130 +810,42 @@ internal sealed class MainForm : Form
                 {
                     Directory.CreateDirectory(cand);
                     env = await CoreWebView2Environment.CreateAsync(null, cand, null);
-                    if (env != null) break;
+                    if (env != null) { _sharedEnv = env; break; }
                 }
-                catch (Exception ex)
-                {
-                    lastErr = ex;
-                }
+                catch (Exception ex) { lastErr = ex; }
             }
             if (env == null) throw lastErr ?? new Exception("WebView2 初始化失败");
-            bool needRetryEnv = false;
-            Exception firstEnsureErr = null;
-            try
+            return env;
+        }
+        finally { if (amLeader) lock (typeof(MainForm)) { _envCreating = false; System.Threading.Monitor.PulseAll(typeof(MainForm)); } }
+    }
+
+    protected override async void OnShown(EventArgs e)
+    {
+        base.OnShown(e);
+        try
+        {
+            CoreWebView2Environment env = await EnsureSharedEnvAsync();
+            if (env == null) throw new Exception("WebView2 environment null");
+
+            // Each tab gets its own MCP bridge listener & port for strict per-tab AI targeting.
+            try { InstallGlobalTabWatcher(); } catch { }
+
+            // Create initial tab (opens InitialFile if provided, or blank/home page)
+            if (!_suppressInitialBlankTab || !string.IsNullOrEmpty(_initialFile))
+                await CreateAndShowNewTabAsync(_initialFile, null);
+
+            // If launched to adopt another process's tab (or explicit initial adopt json), adopt it after startup.
+            if (!string.IsNullOrEmpty(_adoptJsonPathQueued))
             {
-                await _webView.EnsureCoreWebView2Async(env);
+                string p = _adoptJsonPathQueued;
+                _adoptJsonPathQueued = null;
+                var tmr = new Timer(); tmr.Interval = 800;
+                tmr.Tick += async delegate { tmr.Stop(); tmr.Dispose(); await AdoptFromJsonFileAsync(p); };
+                tmr.Start();
             }
-            catch (Exception ex)
-            {
-                needRetryEnv = true;
-                firstEnsureErr = ex;
-            }
-            if (needRetryEnv)
-            {
-                // Retry once with a fresh session folder if default user-data folder is locked (0x8007139F).
-                string retryDir = Path.Combine(Path.GetTempPath(), "CW_Profile_Ephemeral_" + Guid.NewGuid().ToString("N"));
-                Directory.CreateDirectory(retryDir);
-                CoreWebView2Environment env2 = await CoreWebView2Environment.CreateAsync(null, retryDir, null);
-                await _webView.EnsureCoreWebView2Async(env2);
-            }
-
-            CoreWebView2 core = _webView.CoreWebView2;
-            core.Settings.AreHostObjectsAllowed = true;
-            core.SetVirtualHostNameToFolderMapping(
-                VirtualHost, _webDir, CoreWebView2HostResourceAccessKind.Allow);
-
-            core.Settings.IsStatusBarEnabled = false;
-            core.Settings.IsGeneralAutofillEnabled = false;
-            core.Settings.IsPasswordAutosaveEnabled = false;
-            core.Settings.IsReputationCheckingRequired = false;
-            // Disable whole-shell browser/pinch zoom: users zoom the CANVAS via Ctrl+wheel, never blow up the workbench UI
-            // (blowing up the shell pushed 保存/右栏 off-screen and left white strips).
-            core.Settings.IsZoomControlEnabled = false;
-            core.Settings.IsPinchZoomEnabled = false;
-            core.Settings.AreDefaultContextMenusEnabled = true;
-
-            // Suppress Chromium's native gray BeforeUnload script dialogs: exit confirmation uses our own unified UI dialog.
-            core.ScriptDialogOpening += delegate(object s, CoreWebView2ScriptDialogOpeningEventArgs ev)
-            {
-                try
-                {
-                    if (ev.Kind == CoreWebView2ScriptDialogKind.Beforeunload || _forceClose)
-                    {
-                        ev.Accept(); // Handle programmatically -> browser native gray dialog is never shown
-                    }
-                }
-                catch { }
-            };
-
-            core.DocumentTitleChanged += delegate
-            {
-                string t = _webView.CoreWebView2.DocumentTitle;
-                if (string.IsNullOrWhiteSpace(t)) t = "课件工作台";
-                Text = FormatWindowTitle(t);
-            };
-
-            core.WebMessageReceived += OnWebMessageReceived;
-
-            core.NewWindowRequested += delegate(object s, CoreWebView2NewWindowRequestedEventArgs ev)
-            {
-                ev.Handled = true;
-                try
-                {
-                    Uri uri = new Uri(ev.Uri);
-                    if (uri.Scheme == "http" || uri.Scheme == "https")
-                        Process.Start(ev.Uri);
-                }
-                catch { }
-            };
-
-            core.DownloadStarting += OnDownloadStarting;
-
-            core.NavigationStarting += delegate(object s, CoreWebView2NavigationStartingEventArgs ev)
-            {
-                _webBridgeReady = false;
-                try
-                {
-                    Uri u = new Uri(ev.Uri);
-                    if (u.Host != VirtualHost) ev.Cancel = true;
-                }
-                catch { ev.Cancel = true; }
-            };
-
-            bool firstNav = true;
-            core.NavigationCompleted += delegate(object s, CoreWebView2NavigationCompletedEventArgs ev)
-            {
-                if (ev.IsSuccess && firstNav)
-                {
-                    firstNav = false;
-                    if (!string.IsNullOrEmpty(_initialFile) && File.Exists(_initialFile))
-                    {
-                        try
-                        {
-                            string path = Path.GetFullPath(_initialFile);
-                            string content = DecodeHtmlBytes(File.ReadAllBytes(path));
-                            _lastOpenDir = Path.GetDirectoryName(path);
-                            _lastSaveDir = _lastOpenDir;
-                            _currentSavePath = path;
-                            RecordRecentFile(path);
-                            OpenContentInWeb(content, Path.GetFileName(path), false, path);
-                            var tmrInit = new Timer(); tmrInit.Interval = 1800; tmrInit.Tick += delegate { tmrInit.Stop(); tmrInit.Dispose(); try { SyncWindowTitleFromDomAsync(); } catch { } }; tmrInit.Start();
-                        }
-                        catch (Exception ex)
-                        {
-                            ShowInAppToast("打开文件失败：" + ex.Message);
-                        }
-                    }
-                }
-            };
-            core.NavigationCompleted += delegate(object s, CoreWebView2NavigationCompletedEventArgs ev)
-            {
-                if (ev.IsSuccess) FlushPendingOpenToWeb();
-                try { if (!_bridgeRunning) StartLocalBridge(17863); } catch { }
-                try { SyncWindowTitleFromDomAsync(); } catch { }
-            };
-
-            core.Navigate("https://" + VirtualHost + "/app.html?v=" + Assembly.GetExecutingAssembly().GetName().Version.ToString());
+            LayoutTabStripChildren();
+            RedrawTabStrip();
         }
         catch (Exception ex)
         {
@@ -581,9 +857,1015 @@ internal sealed class MainForm : Form
         }
     }
 
-    private async void OnWebMessageReceived(object sender, CoreWebView2WebMessageReceivedEventArgs e)
+    private Timer _stripRefreshTimer;
+    private void InstallGlobalTabWatcher()
     {
+        if (_stripRefreshTimer != null) return;
+        _stripRefreshTimer = new Timer();
+        _stripRefreshTimer.Interval = 1200;
+        _stripRefreshTimer.Tick += delegate
+        {
+            try { LayoutTabStripChildren(); RedrawTabStrip(); } catch { }
+        };
+        _stripRefreshTimer.Start();
+    }
+
+    // ---------------- Tab Lifecycle ----------------
+
+    public async System.Threading.Tasks.Task<TabItem> CreateAndShowNewTabAsync(string filePath, string htmlContent)
+    {
+        var tab = new TabItem();
+        tab.HostForm = this;
+        tab.TabId = "t" + (++_tabSerial) + "_" + Guid.NewGuid().ToString("N").Substring(0, 6);
+        tab.Title = string.IsNullOrEmpty(filePath) ? "新标签页" : Path.GetFileName(filePath);
+        tab.InitialFile = string.IsNullOrEmpty(filePath) ? null : Path.GetFullPath(filePath);
+
+        if (!string.IsNullOrEmpty(htmlContent))
+        {
+            tab.PendingContent = htmlContent;
+            tab.PendingName = tab.Title;
+            tab.PendingPath = tab.InitialFile ?? "";
+            tab.PendingConfirm = false;
+        }
+
+        tab.WebView = new WebView2
+        {
+            DefaultBackgroundColor = Color.FromArgb(237, 241, 239),
+            Dock = DockStyle.None,
+            Bounds = new Rectangle(0, _tabStrip.Height, ClientSize.Width, Math.Max(100, ClientSize.Height - _tabStrip.Height))
+        };
+        Controls.Add(tab.WebView);
+        _tabs.Add(tab);
+
+        tab.WebView.BringToFront();
+        await tab.WebView.EnsureCoreWebView2Async(await EnsureSharedEnvAsync());
+
+        // Also push WebView2 above tab strip (BringToFront called after core ready too)
+        LayoutTabStripChildren();
+        ConfigureTabCore(tab);
+        SwitchToTab(tab);
+
+        tab.WebView.CoreWebView2.Navigate("https://" + VirtualHost + "/app.html?v=" + Assembly.GetExecutingAssembly().GetName().Version.ToString());
+
+        if (!string.IsNullOrEmpty(tab.InitialFile) && File.Exists(tab.InitialFile))
+        {
+            try
+            {
+                string path = Path.GetFullPath(tab.InitialFile);
+                string content = DecodeHtmlBytes(File.ReadAllBytes(path));
+                tab.PendingContent = content;
+                tab.PendingName = Path.GetFileName(path);
+                tab.PendingPath = path;
+                tab.PendingConfirm = false;
+                tab.Title = Path.GetFileName(path);
+                _lastOpenDir = Path.GetDirectoryName(path);
+                _lastSaveDir = _lastOpenDir;
+                _currentSavePath = path;
+                RecordRecentFile(path);
+                if (tab.BridgeReady && tab.NavDone) FlushPendingOpenForTab(tab);
+            }
+            catch (Exception ex) { ShowInAppToast("打开文件失败：" + ex.Message); }
+        }
+
+        try { StartBridgeForTab(tab, 17863); } catch { }
+        WriteAllTabRegFiles();
+        RedrawTabStrip();
+        UpdateWindowTitleForActiveTab();
+        return tab;
+    }
+
+    private void ConfigureTabCore(TabItem tab)
+    {
+        CoreWebView2 core = tab.WebView.CoreWebView2;
+        core.Settings.AreHostObjectsAllowed = true;
+        core.SetVirtualHostNameToFolderMapping(VirtualHost, _webDir, CoreWebView2HostResourceAccessKind.Allow);
+        core.Settings.IsStatusBarEnabled = false;
+        core.Settings.IsGeneralAutofillEnabled = false;
+        core.Settings.IsPasswordAutosaveEnabled = false;
+        core.Settings.IsReputationCheckingRequired = false;
+        core.Settings.IsZoomControlEnabled = false;
+        core.Settings.IsPinchZoomEnabled = false;
+        core.Settings.AreDefaultContextMenusEnabled = true;
+
+        core.ScriptDialogOpening += delegate(object s, CoreWebView2ScriptDialogOpeningEventArgs ev)
+        {
+            try
+            {
+                if (ev.Kind == CoreWebView2ScriptDialogKind.Beforeunload || _forceClose || _sessionEnding) ev.Accept();
+            }
+            catch { }
+        };
+
+        core.DocumentTitleChanged += delegate
+        {
+            try
+            {
+                if (tab.WebView == null || tab.WebView.CoreWebView2 == null) return;
+                string t = tab.WebView.CoreWebView2.DocumentTitle;
+                UpdateTabTitleFromDocumentTitle(tab, t);
+            }
+            catch { }
+        };
+
+        // Route messages from THIS specific tab (never confused with sibling tabs)
+        core.WebMessageReceived += delegate(object s, CoreWebView2WebMessageReceivedEventArgs e)
+        {
+            tab.HostForm.OnWebMessageReceivedForTab(tab, e);
+        };
+
+        core.NewWindowRequested += delegate(object s, CoreWebView2NewWindowRequestedEventArgs ev)
+        {
+            ev.Handled = true;
+            try
+            {
+                Uri uri = new Uri(ev.Uri);
+                if (uri.Scheme == "http" || uri.Scheme == "https") Process.Start(ev.Uri);
+            }
+            catch { }
+        };
+
+        core.DownloadStarting += delegate(object s, CoreWebView2DownloadStartingEventArgs ev)
+        {
+            _downloadTab = tab;
+            OnDownloadStarting(s, ev);
+        };
+
+        core.NavigationStarting += delegate(object s, CoreWebView2NavigationStartingEventArgs ev)
+        {
+            tab.BridgeReady = false;
+            if (ReferenceEquals(tab, _activeTab)) _webBridgeReady = false;
+            try
+            {
+                Uri u = new Uri(ev.Uri);
+                if (u.Host != VirtualHost) ev.Cancel = true;
+            }
+            catch { ev.Cancel = true; }
+        };
+
+        bool firstNav = true;
+        core.NavigationCompleted += delegate(object s, CoreWebView2NavigationCompletedEventArgs ev)
+        {
+            if (ev.IsSuccess)
+            {
+                if (firstNav)
+                {
+                    firstNav = false;
+                    tab.NavDone = true;
+                }
+                FlushPendingOpenForTab(tab);
+                try { if (!tab.BridgeListenerRunning) StartBridgeForTab(tab, 17863); } catch { }
+                BeginInvoke(new Action(delegate { UpdateTabTitleAndRegAsync(tab); }));
+            }
+        };
+    }
+
+    private void FlushPendingOpenForTab(TabItem tab)
+    {
+        if (tab.BridgeReady && tab.PendingContent != null)
+        {
+            string c = tab.PendingContent, n = tab.PendingName, p = tab.PendingPath;
+            bool f = tab.PendingConfirm;
+            tab.PendingContent = null; tab.PendingName = null; tab.PendingPath = null;
+            PostToTabCore(tab, "openHtml", n, f, "", p ?? "", c);
+        }
+    }
+
+    private void PostToTabCore(TabItem tab, string action, string name, bool flag, string kind, string extra, string content)
+    {
+        try
+        {
+            if (tab == null || tab.WebView == null || tab.WebView.CoreWebView2 == null) return;
+            var payload = new Dictionary<string, object>();
+            payload["action"] = action;
+            payload["name"] = name;
+            payload["flag"] = flag;
+            payload["kind"] = kind;
+            payload["extra"] = extra;
+            if (content != null) payload["content"] = content;
+            tab.WebView.CoreWebView2.PostWebMessageAsString(_json.Serialize(payload));
+        }
+        catch { }
+    }
+
+    private void UpdateTabTitleFromDocumentTitle(TabItem tab, string docTitle)
+    {
+        string clean = CleanDocTitleForTab(docTitle, tab);
+        tab.Title = string.IsNullOrWhiteSpace(clean) ? "新标签页" : clean;
+        if (ReferenceEquals(tab, _activeTab)) UpdateWindowTitleForActiveTab();
+        WriteAllTabRegFiles();
+        RedrawTabStrip();
+    }
+
+    private async void UpdateTabTitleAndRegAsync(TabItem tab)
+    {
+        try
+        {
+            if (tab.WebView == null || tab.WebView.CoreWebView2 == null) return;
+            string raw = await tab.WebView.CoreWebView2.ExecuteScriptAsync("(function(){try{var fn=document.getElementById('filename');var bodyCls=document.body.className||'';if(fn&&fn.textContent.trim()&&bodyCls.indexOf('home')<0)return fn.textContent.trim();return ''}catch(e){return ''}})()");
+            string val = _json.Deserialize<string>(raw) ?? "";
+            if (!string.IsNullOrWhiteSpace(val))
+            {
+                tab.Title = val.Trim();
+                if (ReferenceEquals(tab, _activeTab)) UpdateWindowTitleForActiveTab();
+                WriteAllTabRegFiles();
+                RedrawTabStrip();
+            }
+        }
+        catch { }
+    }
+
+    private static string CleanDocTitleForTab(string docTitle, TabItem tab)
+    {
+        string t = string.IsNullOrWhiteSpace(docTitle) ? "" : docTitle.Trim();
+        int wIdx = t.IndexOf(" · 课件工作台");
+        if (wIdx >= 0) t = t.Substring(0, wIdx).Trim();
+        if (t == "HTML 工作台" || t == "课件工作台") return "新标签页";
+        if (t.EndsWith(" - 课件工作台")) t = t.Substring(0, t.Length - " - 课件工作台".Length).Trim();
+        return t;
+    }
+
+    public void SwitchToTab(TabItem tab)
+    {
+        if (tab == null || !_tabs.Contains(tab)) return;
+        _activeTab = tab;
+        _webView = tab.WebView;
+        _webBridgeReady = tab.BridgeReady;
+        foreach (var t in _tabs)
+        {
+            if (t.WebView == null || t.WebView.IsDisposed) continue;
+            bool active = ReferenceEquals(t, tab);
+            t.WebView.Visible = active;
+            if (active)
+            {
+                t.WebView.Bounds = new Rectangle(0, _tabStrip.Height, ClientSize.Width, Math.Max(60, ClientSize.Height - _tabStrip.Height));
+                t.WebView.Dock = DockStyle.None;
+                t.WebView.BringToFront();
+            }
+        }
+        _tabStrip.BringToFront();
+        LayoutTabStripChildren();
+        UpdateWindowTitleForActiveTab();
+        RedrawTabStrip();
+        try { if (tab.WebView != null) tab.WebView.Focus(); } catch { }
+        // Notify active tab's JS so it knows it is now frontmost tab of this window
+        NotifyTabHostIdentity(tab);
+    }
+
+    private void ActivateTabByIndex(int zeroBasedIdx)
+    {
+        if (zeroBasedIdx >= 0 && zeroBasedIdx < _tabs.Count) SwitchToTab(_tabs[zeroBasedIdx]);
+    }
+
+    private void CycleTabs(int dir)
+    {
+        if (_tabs.Count < 2) return;
+        int idx = _tabs.IndexOf(_activeTab);
+        if (idx < 0) idx = 0;
+        idx = (idx + dir + _tabs.Count) % _tabs.Count;
+        SwitchToTab(_tabs[idx]);
+    }
+
+    public System.Threading.Tasks.Task OpenBlankTabPublic() { return CreateAndShowNewTabAsync(null, null); }
+    public void CloseActiveTabPublic() { RequestCloseTabAsync(_activeTab); }
+    public void CycleTabsPublic(int dir) { CycleTabs(dir); }
+    public void ActivateTabIndexPublic(int idx) { ActivateTabByIndex(idx); }
+
+    private void HandleFormShortcut(KeyEventArgs e)
+    {
+        try
+        {
+            if (e.Control && e.KeyCode == Keys.T && !e.Shift) { e.SuppressKeyPress = true; CreateAndShowNewTabAsync(null, null); }
+            else if (e.Control && e.KeyCode == Keys.W) { e.SuppressKeyPress = true; RequestCloseTabAsync(_activeTab); }
+            else if (e.Control && e.KeyCode == Keys.Tab) { e.SuppressKeyPress = true; CycleTabs(e.Shift ? -1 : 1); }
+            else if (e.Control && e.KeyCode >= Keys.D1 && e.KeyCode <= Keys.D9) { e.SuppressKeyPress = true; ActivateTabByIndex((int)(e.KeyCode - Keys.D1)); }
+        }
+        catch { }
+    }
+
+    private void UpdateWindowTitleForActiveTab()
+    {
+        string t = _activeTab != null ? _activeTab.Title : "课件工作台";
+        if (t == "新标签页" || t == "HTML 工作台") Text = "课件工作台 [窗口 " + _winNum + "]";
+        else Text = t + " - 课件工作台 [窗口 " + _winNum + "]";
+    }
+
+    private void LayoutTabStripChildren()
+    {
+        // Resize active tab to fill area below tab strip
+        if (_activeTab != null && _activeTab.WebView != null && !_activeTab.WebView.IsDisposed)
+        {
+            _activeTab.WebView.Bounds = new Rectangle(0, _tabStrip.Height, ClientSize.Width, Math.Max(60, ClientSize.Height - _tabStrip.Height));
+        }
+    }
+
+    protected override void OnResize(EventArgs e)
+    {
+        base.OnResize(e);
+        try { LayoutTabStripChildren(); } catch { }
+    }
+
+    // ---------------- Native Tab Strip Drawing & Mouse Interaction ----------------
+    private Rectangle _plusBtnRect;
+    private readonly List<KeyValuePair<Rectangle, TabItem>> _tabRects = new List<KeyValuePair<Rectangle, TabItem>>();
+    private readonly Dictionary<TabItem, Rectangle> _closeRects = new Dictionary<TabItem, Rectangle>();
+    private Point _dragStartPoint = Point.Empty;
+    private bool _stripMouseDown = false;
+    private TabItem _mouseDownTab = null;
+    private bool _tearingOut = false;
+
+    private void RedrawTabStrip()
+    {
+        if (_tabStrip == null || _tabStrip.IsDisposed) return;
+        try { _tabStrip.Invalidate(); } catch { }
+    }
+
+    private TabItem _hoverCloseTab = null;
+    private TabItem _hoverTab = null;
+
+    private void DrawTabStripGraphics(Graphics g)
+    {
+        g.Clear(Color.FromArgb(238, 243, 240));
+        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+
+        using (var bgBrush = new SolidBrush(Color.FromArgb(238, 243, 240))) g.FillRectangle(bgBrush, 0, 0, _tabStrip.Width, _tabStrip.Height);
+
+        _tabRects.Clear();
+        _closeRects.Clear();
+
+        int margin = 6;
+        int tabMaxW = 236;
+        int tabMinW = 100;
+        int availW = Math.Max(120, _tabStrip.Width - 60);
+        int perW = _tabs.Count > 0 ? Math.Min(tabMaxW, Math.Max(tabMinW, (availW - margin) / _tabs.Count)) : tabMaxW;
+        int x = margin;
+        int y = 5;
+        int h = _tabStrip.Height - y;
+
+        Font fTitle = new Font("Microsoft YaHei UI", 9F, FontStyle.Regular);
+        Font fTitleActive = new Font("Microsoft YaHei UI", 9F, FontStyle.Bold);
+        Font fClose = new Font("Segoe UI", 10.5F, FontStyle.Regular);
+        Font fPlus = new Font("Segoe UI", 13F, FontStyle.Bold);
+
+        foreach (var t in _tabs)
+        {
+            if (x + perW > _tabStrip.Width - 44) break;
+            bool active = ReferenceEquals(t, _activeTab);
+            bool hover = ReferenceEquals(t, _hoverTab);
+            Rectangle rc = new Rectangle(x, y, perW - 3, h);
+            _tabRects.Add(new KeyValuePair<Rectangle, TabItem>(rc, t));
+
+            Color fill = active ? Color.White : (hover ? Color.FromArgb(233, 241, 237) : Color.FromArgb(223, 232, 227));
+            using (var brush = new SolidBrush(fill))
+            using (var path = RoundedRect(rc, 8))
+            {
+                g.FillPath(brush, path);
+                if (active)
+                {
+                    using (var pen = new Pen(Color.FromArgb(210, 224, 217), 1)) g.DrawPath(pen, path);
+                    using (var accentBrush = new SolidBrush(Color.FromArgb(9, 104, 89)))
+                        g.FillRectangle(accentBrush, rc.Left + 14, rc.Top, Math.Min(42, rc.Width - 28), 2);
+                }
+            }
+
+            // Small teal document icon on left
+            Rectangle icoRc = new Rectangle(rc.Left + 11, rc.Top + (rc.Height - 13) / 2, 10, 13);
+            using (var ib = new SolidBrush(active ? Color.FromArgb(9, 104, 89) : Color.FromArgb(105, 140, 127)))
+            {
+                using (var ip = RoundedRect(icoRc, 2)) g.FillPath(ib, ip);
+            }
+
+            // Title text
+            string txtTitle = string.IsNullOrWhiteSpace(t.Title) ? "新标签页" : t.Title;
+            Rectangle textRc = new Rectangle(icoRc.Right + 7, rc.Top + 2, Math.Max(16, rc.Width - 54), rc.Height - 4);
+            TextRenderer.DrawText(g, txtTitle, active ? fTitleActive : fTitle, textRc, active ? Color.FromArgb(18, 59, 49) : Color.FromArgb(58, 84, 75),
+                TextFormatFlags.EndEllipsis | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+
+            // Close X on tab (clearly visible contrast, red-tinted pill on hover)
+            Rectangle closeRc = new Rectangle(rc.Right - 27, rc.Top + (rc.Height - 20) / 2, 20, 20);
+            _closeRects[t] = closeRc;
+            if (active || ReferenceEquals(t, _hoverCloseTab))
+            {
+                Color pillBg = ReferenceEquals(t, _hoverCloseTab) ? Color.FromArgb(255, 228, 224) : Color.FromArgb(226, 236, 231);
+                using (var pb = new SolidBrush(pillBg))
+                using (var pp = RoundedRect(closeRc, 10)) g.FillPath(pb, pp);
+            }
+            Color xCol = ReferenceEquals(t, _hoverCloseTab) ? Color.FromArgb(192, 57, 43) : (active ? Color.FromArgb(75, 106, 95) : Color.FromArgb(102, 128, 118));
+            using (var cb = new SolidBrush(xCol))
+            {
+                SizeF csz = g.MeasureString("×", fClose);
+                g.DrawString("×", fClose, cb, closeRc.Left + (closeRc.Width - csz.Width) / 2, closeRc.Top + (closeRc.Height - csz.Height) / 2 - 1);
+            }
+
+            x += perW;
+        }
+
+        // "+" button
+        _plusBtnRect = new Rectangle(Math.Min(x + 4, _tabStrip.Width - 42), y + 1, 32, h - 2);
+        Rectangle pr = _plusBtnRect;
+        using (var path = RoundedRect(pr, 7))
+        using (var brush = new SolidBrush(Color.FromArgb(221, 234, 227))) g.FillPath(brush, path);
+        using (var cb = new SolidBrush(Color.FromArgb(9, 104, 89))) g.DrawString("+", fPlus, cb, pr.Left + 9, pr.Top + 4);
+
+        fTitle.Dispose(); fTitleActive.Dispose(); fClose.Dispose(); fPlus.Dispose();
+        using (var sepPen = new Pen(Color.FromArgb(213, 226, 219))) g.DrawLine(sepPen, 0, _tabStrip.Height - 1, _tabStrip.Width, _tabStrip.Height - 1);
+    }
+
+
+
+    private static System.Drawing.Drawing2D.GraphicsPath RoundedRect(Rectangle r, int radius)
+    {
+        var path = new System.Drawing.Drawing2D.GraphicsPath();
+        int d = radius * 2;
+        if (d > r.Width) d = r.Width;
+        if (d > r.Height) d = r.Height;
+        path.AddArc(r.X, r.Y, d, d, 180, 90);
+        path.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+        path.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+        path.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+        path.CloseFigure();
+        return path;
+    }
+
+    private static string ReadUtf8Z(IntPtr ptr)
+    {
+        int len = 0;
+        while (Marshal.ReadByte(ptr, len) != 0) len++;
+        byte[] buf = new byte[len];
+        Marshal.Copy(ptr, buf, 0, len);
+        return Encoding.UTF8.GetString(buf);
+    }
+
+    private TabItem HitTestTab(Point p)
+    {
+        foreach (var kv in _tabRects) if (kv.Key.Contains(p)) return kv.Value;
+        return null;
+    }
+
+    private void TabStrip_MouseDown(object sender, MouseEventArgs e)
+    {
+        try
+        {
+            _stripMouseDown = true;
+            _dragStartPoint = e.Location;
+            _tearingOut = false;
+            if (e.Button == MouseButtons.Right)
+            {
+                var hit = HitTestTab(e.Location);
+                if (hit != null) ShowTabContextMenu(hit);
+                return;
+            }
+            if (e.Button != MouseButtons.Left) return;
+            if (_plusBtnRect.Contains(e.Location)) { _mouseDownTab = null; return; }
+            foreach (var kv in _closeRects)
+            {
+                if (kv.Value.Contains(e.Location)) { _mouseDownTab = null; return; }
+            }
+            _mouseDownTab = HitTestTab(e.Location);
+            if (_mouseDownTab != null) SwitchToTab(_mouseDownTab);
+        }
+        catch { }
+    }
+
+    private void TabStrip_MouseMove(object sender, MouseEventArgs e)
+    {
+        try
+        {
+            if (_stripMouseDown && _mouseDownTab != null && (e.Button & MouseButtons.Left) != 0)
+            {
+                int dy = e.Y - _dragStartPoint.Y;
+                int dx = e.X - _dragStartPoint.X;
+                // Tear out vertically out of strip (pull down out of top of window or far below)
+                if (!_tearingOut && Math.Abs(dy) > 26 && (e.Y < -18 || e.Y > _tabStrip.Height + 22))
+                {
+                    _tearingOut = true;
+                    _stripMouseDown = false;
+                    var tab = _mouseDownTab;
+                    _mouseDownTab = null;
+                    DetachTabToNewWindowAsync(tab, e.X, e.Y);
+                    return;
+                }
+                // Horizontal reorder while dragging inside strip
+                if (!_tearingOut && Math.Abs(dx) > 24)
+                {
+                    int curIdx = _tabs.IndexOf(_mouseDownTab);
+                    int targetIdx = curIdx;
+                    for (int i = 0; i < _tabRects.Count; i++)
+                    {
+                        if (_tabRects[i].Key.Left + _tabRects[i].Key.Width / 2 > e.X) { targetIdx = i; break; }
+                        targetIdx = i + 1;
+                    }
+                    targetIdx = Math.Max(0, Math.Min(_tabs.Count - 1, targetIdx));
+                    if (targetIdx != curIdx && curIdx >= 0)
+                    {
+                        _tabs.RemoveAt(curIdx);
+                        _tabs.Insert(targetIdx, _mouseDownTab);
+                        _dragStartPoint = e.Location;
+                        WriteAllTabRegFiles();
+                        RedrawTabStrip();
+                    }
+                }
+                return;
+            }
+
+            // Hover feedback for close button & tab
+            TabItem hoverC = null;
+            foreach (var kv in _closeRects) { if (kv.Value.Contains(e.Location)) { hoverC = kv.Key; break; } }
+            TabItem hoverT = HitTestTab(e.Location);
+            if (!ReferenceEquals(hoverC, _hoverCloseTab) || !ReferenceEquals(hoverT, _hoverTab))
+            {
+                _hoverCloseTab = hoverC; _hoverTab = hoverT;
+                _tabStrip.Cursor = (hoverC != null || hoverT != null || _plusBtnRect.Contains(e.Location)) ? Cursors.Hand : Cursors.Default;
+                RedrawTabStrip();
+            }
+        }
+        catch { }
+    }
+
+    private void TabStrip_MouseLeave(object sender, EventArgs e)
+    {
+        _hoverCloseTab = null; _hoverTab = null;
+        try { RedrawTabStrip(); } catch { }
+    }
+
+
+
+    private void TabStrip_MouseUp(object sender, MouseEventArgs e)
+    {
+        try
+        {
+            if (e.Button == MouseButtons.Left && !_tearingOut)
+            {
+                if (_plusBtnRect.Contains(e.Location))
+                {
+                    CreateAndShowNewTabAsync(null, null);
+                }
+                else
+                {
+                    foreach (var kv in _closeRects)
+                    {
+                        if (kv.Value.Contains(e.Location)) { RequestCloseTabAsync(kv.Key); break; }
+                    }
+                }
+            }
+        }
+        catch { }
+        _stripMouseDown = false;
+        _mouseDownTab = null;
+        _tearingOut = false;
+    }
+
+    private void TabStrip_MouseDoubleClick(object sender, MouseEventArgs e)
+    {
+        try
+        {
+            if (e.Button == MouseButtons.Left && !_plusBtnRect.Contains(e.Location) && HitTestTab(e.Location) == null)
+            {
+                CreateAndShowNewTabAsync(null, null);
+            }
+        }
+        catch { }
+    }
+
+    private void ShowTabContextMenu(TabItem tab)
+    {
+        var menu = new ContextMenuStrip();
+        menu.Font = new Font("Microsoft YaHei UI", 9F);
+        menu.Items.Add("拆出为独立窗口", null, delegate { DetachTabToNewWindowAsync(tab, 120, 120); });
+        menu.Items.Add("复制此标签为新标签", null, async delegate
+        {
+            string html = await ExportTabHtmlWithNotesAsync(tab);
+            if (!string.IsNullOrEmpty(html)) await CreateAndShowNewTabAsync(null, html);
+        });
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add("关闭此标签", null, delegate { RequestCloseTabAsync(tab); });
+        menu.Items.Add("关闭其他标签", null, async delegate
+        {
+            var others = _tabs.Where(x => !ReferenceEquals(x, tab)).ToArray();
+            foreach (var o in others) await CloseTabImmediateAsync(o);
+        });
+        menu.Show(_tabStrip, new Point(30, _tabStrip.Height - 2));
+    }
+
+    // Drag tab button out or drop from another window -> handled via WM_MOUSEMOVE drag-to-desktop detection in WndProc too
+    protected override void WndProc(ref Message m)
+    {
+        const int WM_COPYDATA = 0x004A;
+        if (m.Msg == WM_COPYDATA)
+        {
+            try
+            {
+                IntPtr lParam = m.LParam;
+                // Read dwData, cbData, lpData from COPYDATASTRUCT manually (3 pointer-sized fields on x64)
+                int ptrSz = IntPtr.Size;
+                int cbData = Marshal.ReadInt32(lParam, ptrSz);
+                IntPtr lpData = Marshal.ReadIntPtr(lParam, ptrSz * 2);
+                if (lpData != IntPtr.Zero && cbData > 0)
+                {
+                    string json = ReadUtf8Z(lpData);
+                    if (!string.IsNullOrWhiteSpace(json))
+                    {
+                        m.Result = new IntPtr(1);
+                        HandleIpcCommand(json);
+                        return;
+                    }
+                }
+            }
+            catch { }
+        }
+        base.WndProc(ref m);
+    }
+
+    // ---------------- Cross-Window / Cross-Process Tab Migration (Detach & Merge) ----------------
+
+    public async System.Threading.Tasks.Task DetachTabToNewWindowAsync(TabItem tab, int screenX, int screenY)
+    {
+        if (tab == null || !_tabs.Contains(tab) || tab.IsClosing) return;
+
+        // Same-process true reparent: preserves live DOM, undo stack (Ctrl+Z history!), annotations, scroll & zoom without reloading!
+        try
+        {
+            var newForm = new MainForm(_webDir, null);
+            newForm._suppressInitialBlankTab = true;
+            int offsetX = Math.Max(24, Math.Min(180, screenX % 180));
+            int offsetY = Math.Max(60, Math.Min(140, screenY % 120));
+            Point srcLoc = PointToScreen(new Point(0, 0));
+            Rectangle wa = Screen.FromPoint(srcLoc).WorkingArea;
+            newForm.StartPosition = FormStartPosition.Manual;
+            int nx = srcLoc.X + 48, ny = srcLoc.Y + 36;
+            if (nx + newForm.Width > wa.Right) nx = Math.Max(wa.Left, wa.Right - newForm.Width - 40);
+            if (ny + newForm.Height > wa.Bottom) ny = Math.Max(wa.Top, wa.Bottom - newForm.Height - 40);
+            newForm.Location = new Point(nx, ny);
+            newForm.Show();
+            // Ensure handle created
+            IntPtr h = newForm.Handle;
+            // Import via reparent (it handles switching tabs, updating titles & registries, closing empty source if last tab)
+            bool ok = await newForm.ImportLiveWebViewTabAsync(this, tab);
+            if (ok)
+            {
+                newForm.Activate();
+                try { Program.ShowWindow(newForm.Handle, 9); Program.SetForegroundWindow(newForm.Handle); } catch { }
+                return;
+            }
+            else
+            {
+                try { newForm._forceClose = true; newForm.Close(); } catch { }
+            }
+        }
+        catch { }
+
+        // Fallback: cross-process adopt via JSON file
+        string adoptFile = await WriteAdoptJsonForTabAsync(tab);
+        try
+        {
+            string exePath = Process.GetCurrentProcess().MainModule.FileName;
+            var psi = new ProcessStartInfo();
+            psi.FileName = exePath;
+            psi.UseShellExecute = false;
+            psi.Arguments = "--new-window --adopt-json=\"" + adoptFile + "\"";
+            Process.Start(psi);
+        }
+        catch (Exception ex)
+        {
+            ShowInAppToast("拆出窗口失败：" + ex.Message);
+            return;
+        }
+        await CloseTabImmediateAsync(tab);
+    }
+
+
+
+    private async System.Threading.Tasks.Task<string> WriteAdoptJsonForTabAsync(TabItem tab)
+    {
+        string html = await ExportTabHtmlWithNotesAsync(tab);
+        string savePath = "";
+        try
+        {
+            if (tab != null && tab.WebView != null && tab.WebView.CoreWebView2 != null)
+            {
+                string raw = await tab.WebView.CoreWebView2.ExecuteScriptAsync("String(typeof knownSavePath!=='undefined'?knownSavePath:'')");
+                savePath = _json.Deserialize<string>(raw) ?? "";
+            }
+        }
+        catch { }
+        string dir = Path.Combine(Path.GetTempPath(), "CW_TabTransfer");
+        Directory.CreateDirectory(dir);
+        string file = Path.Combine(dir, "adopt_" + Guid.NewGuid().ToString("N") + ".json");
+        var d = new Dictionary<string, object>();
+        d["html"] = html ?? "";
+        d["title"] = tab != null ? tab.Title : "";
+        d["filePath"] = savePath;
+        File.WriteAllText(file, _json.Serialize(d), new UTF8Encoding(false));
+        return file;
+    }
+
+    private async System.Threading.Tasks.Task<string> ExportTabHtmlWithNotesAsync(TabItem tab)
+    {
+        try
+        {
+            if (tab == null || tab.WebView == null || tab.WebView.CoreWebView2 == null) return "";
+            string script = "(async function(){try{if(typeof finishText==='function')finishText(true);var h=(typeof toHTML==='function')?toHTML(model):'';if(window.__annoSyncOutput){try{h=window.__annoSyncOutput(h)}catch(e){}}return h||''}catch(e){return ''}})()";
+            string raw = await tab.WebView.CoreWebView2.ExecuteScriptAsync(script);
+            // Note: model body contains workbench non-visual JSON script stripped on load; __annoSyncOutput embeds pageNotes + __markup.
+            return _json.Deserialize<string>(raw) ?? "";
+        }
+        catch { return ""; }
+    }
+
+    public void QueueAdoptJsonFile(string jsonFile)
+    {
+        _adoptJsonPathQueued = jsonFile;
+    }
+
+    public async System.Threading.Tasks.Task AdoptFromJsonFileAsync(string jsonFile)
+    {
+        try
+        {
+            if (!File.Exists(jsonFile)) return;
+            string txt = File.ReadAllText(jsonFile, Encoding.UTF8);
+            var d = _json.Deserialize<Dictionary<string, object>>(txt);
+            string html = d != null && d.ContainsKey("html") ? Convert.ToString(d["html"]) : "";
+            string filePath = d != null && d.ContainsKey("filePath") ? Convert.ToString(d["filePath"]) : "";
+            string title = d != null && d.ContainsKey("title") ? Convert.ToString(d["title"]) : "网页.html";
+            try { File.Delete(jsonFile); } catch { }
+            if (string.IsNullOrWhiteSpace(html)) return;
+
+            // Create new tab with html content (sets knownSavePath via meta or set after load)
+            TabItem tab = await CreateAndShowNewTabAsync(null, html);
+            if (tab != null && tab.WebView != null)
+            {
+                if (!string.IsNullOrEmpty(filePath)) tab.InitialFile = filePath;
+                if (!string.IsNullOrEmpty(title)) tab.Title = title;
+                // After bridge ready, restore knownSavePath & title explicitly
+                var tmr = new Timer(); tmr.Interval = 400; int tries = 0;
+                tmr.Tick += async delegate
+                {
+                    tries++;
+                    if (tab.BridgeReady || tries > 40)
+                    {
+                        tmr.Stop(); tmr.Dispose();
+                        try
+                        {
+                            string js = "try{knownSavePath=" + _json.Serialize(filePath ?? "") + ";filename=" + _json.Serialize(title ?? "网页.html") + ";$('filename').textContent=filename;savedVer=verNow;isDirty=window.isDirty;update();}catch(e){}";
+                            if (tab.WebView != null && tab.WebView.CoreWebView2 != null)
+                                await tab.WebView.CoreWebView2.ExecuteScriptAsync(js);
+                            tab.Title = title;
+                            WriteAllTabRegFiles(); RedrawTabStrip(); UpdateWindowTitleForActiveTab();
+                        }
+                        catch { }
+                    }
+                };
+                tmr.Start();
+            }
+            // If this window was only an initial empty tab ("新标签页" home), close that empty initial tab so user sees just their adopted doc
+            foreach (var t in _tabs.ToArray())
+            {
+                if (!ReferenceEquals(t, tab) && string.IsNullOrEmpty(t.InitialFile) && string.IsNullOrEmpty(t.PendingContent))
+                {
+                    bool clean = await IsTabCleanAsync(t);
+                    if (clean) await CloseTabImmediateAsync(t);
+                }
+            }
+        }
+        catch { }
+    }
+
+    private void HandleIpcCommand(string json)
+    {
+        try
+        {
+            var msg = _json.Deserialize<Dictionary<string, object>>(json);
+            if (msg == null || !msg.ContainsKey("type")) return;
+            string t = Convert.ToString(msg["type"]);
+            if (t == "openInHost")
+            {
+                long hwnd = msg.ContainsKey("hwnd") ? Convert.ToInt64(msg["hwnd"]) : 0;
+                // Only handle if target hwnd belongs to this form
+                if (hwnd != 0 && hwnd != Handle.ToInt64()) return;
+                string path = msg.ContainsKey("path") ? Convert.ToString(msg["path"]) : "";
+                BeginInvoke(new Action(async delegate
+                {
+                    try
+                    {
+                        if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+                        Program.ShowWindow(Handle, 9);
+                        Program.SetForegroundWindow(Handle);
+                        Activate();
+                        if (!string.IsNullOrEmpty(path) && File.Exists(path))
+                            await CreateAndShowNewTabAsync(path, null);
+                        else
+                            await CreateAndShowNewTabAsync(null, null);
+                    }
+                    catch { }
+                }));
+            }
+            else if (t == "adoptInHost")
+            {
+                long hwnd = msg.ContainsKey("hwnd") ? Convert.ToInt64(msg["hwnd"]) : 0;
+                if (hwnd != 0 && hwnd != Handle.ToInt64()) return;
+                string jsonPath = msg.ContainsKey("jsonPath") ? Convert.ToString(msg["jsonPath"]) : "";
+                BeginInvoke(new Action(async delegate
+                {
+                    try
+                    {
+                        if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+                        Program.ShowWindow(Handle, 9);
+                        Program.SetForegroundWindow(Handle);
+                        await AdoptFromJsonFileAsync(jsonPath);
+                    }
+                    catch { }
+                }));
+            }
+        }
+        catch { }
+    }
+
+    // Find ANY live MainForm across ALL processes (via IPC to its HWND) to merge into as a new tab
+    private static bool TrySendTabToAnyLiveWindow(string htmlContent, string title, string filePath)
+    {
+        // Export HTML to adopt file and ask preferred window via WM_COPYDATA to adopt it
+        string dir = Path.Combine(Path.GetTempPath(), "CW_TabTransfer");
+        Directory.CreateDirectory(dir);
+        string file = Path.Combine(dir, "adopt_" + Guid.NewGuid().ToString("N") + ".json");
+        var d = new Dictionary<string, object>();
+        d["html"] = htmlContent ?? ""; d["title"] = title ?? ""; d["filePath"] = filePath ?? "";
+        File.WriteAllText(file, _jsonStaticSerialize(d), new UTF8Encoding(false));
+
+        IntPtr target = Program.FindAnyLiveWorkbenchWindow(IntPtr.Zero);
+        if (target != IntPtr.Zero)
+        {
+            string cmd = "{\"type\":\"adoptInHost\",\"hwnd\":" + target.ToInt64() + ",\"jsonPath\":\"" + EscapeJsonStringStatic(file) + "\"}";
+            return Program.SendIpcCommandToHost(target, cmd);
+        }
+        return false;
+    }
+
+    private static string _jsonStaticSerialize(Dictionary<string, object> d) { return new JavaScriptSerializer().Serialize(d); }
+    private static string EscapeJsonStringStatic(string s) { if (s == null) return ""; return s.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\r", "\\r").Replace("\n", "\\n"); }
+
+    // ---------------- Closing Tabs & Windows ----------------
+
+    private async void RequestCloseTabAsync(TabItem tab)
+    {
+        if (tab == null || tab.IsClosing || !_tabs.Contains(tab)) return;
+        bool dirty = await IsTabDirtyAsync(tab);
+        if (dirty)
+        {
+            tab.TabExitPromptActive = true;
+            SwitchToTab(tab);
+            try
+            {
+                string js = "(function(){try{window.__cwExitPromptScope='tab';if(window.__showUnifiedExitDialog){window.__showUnifiedExitDialog();return 'ok'}}catch(e){}return 'no'})()";
+                string res = await tab.WebView.CoreWebView2.ExecuteScriptAsync(js);
+                if (res != null && res.Contains("ok")) return;
+            }
+            catch { }
+            tab.TabExitPromptActive = false;
+        }
+        await CloseTabImmediateAsync(tab);
+    }
+
+    private void HandleTabExitDecision(TabItem tab, string action)
+    {
+        if (tab == null) return;
+        tab.TabExitPromptActive = false;
+        if (action == "cancel")
+        {
+            try { if (tab.WebView != null) tab.WebView.Focus(); } catch { }
+            return;
+        }
+        // 'discard' (either 不保存退出 OR after 保存并退出 succeeded) -> close this tab immediately
+        tab.DiscardApproved = true;
+        CloseTabImmediateAsync(tab);
+    }
+
+    private bool _windowExitChecking = false;
+    private async void BeginWindowExitCheckAsync()
+    {
+        if (_windowExitChecking) return;
+        if (_exitApproved || _forceClose || IsDisposed) return;
+        _windowExitChecking = true;
+        try
+        {
+            foreach (var t in _tabs.ToArray())
+            {
+                if (t.IsClosing || t.DiscardApproved) continue;
+                bool dirty = await IsTabDirtyAsync(t);
+                if (!dirty) { t.DiscardApproved = true; continue; }
+                // Dirty tab found -> show unified prompt inside THIS tab, bring it to front so user sees it
+                SwitchToTab(t);
+                t.WindowExitPromptActive = true;
+                string js = "(function(){try{window.__cwExitPromptScope='window';if(window.__showUnifiedExitDialog){window.__showUnifiedExitDialog();return 'ok'}}catch(e){}return 'no'})()";
+                string r = "no";
+                try { r = await t.WebView.CoreWebView2.ExecuteScriptAsync(js); } catch { }
+                _windowExitChecking = false;
+                if (r == null || !r.Contains("ok"))
+                {
+                    // Fallback: mark clean? No - never silently discard. Try native fallback then.
+                    ShowNativeStyledExitFallbackForTabs(t);
+                }
+                return;
+            }
+            // All tabs clean or explicitly discarded -> close window immediately
+            _windowExitChecking = false;
+            _exitApproved = true;
+            _forceClose = true;
+            Close();
+        }
+        catch
+        {
+            _windowExitChecking = false;
+        }
+    }
+
+    private void HandleExitDecisionForWindowOrTab(TabItem tab, string action)
+    {
+        if (tab == null) return;
+        tab.WindowExitPromptActive = false;
+        if (action == "cancel")
+        {
+            try { if (tab.WebView != null) tab.WebView.Focus(); } catch { }
+            return;
+        }
+        tab.DiscardApproved = true;
+        BeginWindowExitCheckAsync();
+    }
+
+    private void ShowNativeStyledExitFallbackForTabs(TabItem tab)
+    {
+        var r = MessageBox.Show(this, "有标签页存在未保存修改，软件窗口未响应。是否放弃所有未保存修改并退出？", "退出课件工作台", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
+        if (r == DialogResult.Yes) { _exitApproved = true; _forceClose = true; Close(); }
+    }
+
+    private async System.Threading.Tasks.Task<bool> IsTabDirtyAsync(TabItem tab)
+    {
+        try
+        {
+            if (tab.WebView == null || tab.WebView.CoreWebView2 == null) return false;
+            string r = await tab.WebView.CoreWebView2.ExecuteScriptAsync("(function(){try{if(typeof window.__desktopIsDirty==='function')return !!window.__desktopIsDirty();if(typeof isDirty==='function')return !!isDirty()}catch(e){}return false})()");
+            return r != null && r.Trim().ToLowerInvariant() == "true";
+        }
+        catch { return false; }
+    }
+
+    private async System.Threading.Tasks.Task<bool> IsTabCleanAsync(TabItem tab)
+    {
+        return !(await IsTabDirtyAsync(tab));
+    }
+
+    public async System.Threading.Tasks.Task CloseTabImmediateAsync(TabItem tab)
+    {
+        if (tab == null || !_tabs.Contains(tab)) return;
+        tab.IsClosing = true;
+        StopBridgeForTab(tab);
+        _tabs.Remove(tab);
+        try
+        {
+            Controls.Remove(tab.WebView);
+            if (tab.WebView != null) { tab.WebView.Dispose(); }
+        }
+        catch { }
+
+        if (_tabs.Count == 0)
+        {
+            // Last tab closed -> close this window (browser behavior)
+            _exitApproved = true;
+            _forceClose = true;
+            try { Close(); } catch { }
+            return;
+        }
+
+        if (ReferenceEquals(_activeTab, tab) || _activeTab == null || !_tabs.Contains(_activeTab))
+        {
+            SwitchToTab(_tabs[_tabs.Count - 1]);
+        }
+        WriteAllTabRegFiles();
+        RedrawTabStrip();
+        UpdateWindowTitleForActiveTab();
+        await System.Threading.Tasks.Task.Delay(1);
+    }
+
+    private void NotifyTabHostIdentity(TabItem tab)
+    {
+        try
+        {
+            if (tab == null || tab.WebView == null || tab.WebView.CoreWebView2 == null) return;
+            string js = "window.__cwTabId=" + _json.Serialize(tab.TabId) + ";window.__cwWindowNum=" + _winNum + ";try{if(window.__multiWindowApi&&window.__multiWindowApi.refreshBadge)window.__multiWindowApi.refreshBadge()}catch(e){}";
+            tab.WebView.CoreWebView2.ExecuteScriptAsync(js);
+        }
+        catch { }
+    }
+
+    private void OnWebMessageReceivedForTab(TabItem tab, CoreWebView2WebMessageReceivedEventArgs e)
+    {
+        if (tab == null || tab.IsClosing) return;
         string raw = e.WebMessageAsJson;
+        MainForm host = tab.HostForm != null ? tab.HostForm : this;
+        host.OnWebMessageReceivedCore(tab, raw);
+    }
+
+    private async void OnWebMessageReceivedCore(TabItem tab, string raw)
+    {
         // If JS used postMessage(object), WebMessageAsJson is JSON; if postMessage(string), it is a quoted string.
         string jsonText = raw;
         try
@@ -599,6 +1881,11 @@ internal sealed class MainForm : Form
         catch { return; }
         if (msg == null || !msg.ContainsKey("type")) return;
         string type = Convert.ToString(msg["type"]);
+        if (msg.ContainsKey("reqId"))
+        {
+            string rId = Convert.ToString(msg["reqId"]);
+            if (!string.IsNullOrEmpty(rId)) lock (_replyTargets) _replyTargets[rId] = tab;
+        }
 
         try
         {
@@ -633,7 +1920,7 @@ internal sealed class MainForm : Form
                 double cropY = msg.ContainsKey("cropY") ? Convert.ToDouble(msg["cropY"]) : 0;
                 double cropW = msg.ContainsKey("cropW") ? Convert.ToDouble(msg["cropW"]) : 800;
                 double cropH = msg.ContainsKey("cropH") ? Convert.ToDouble(msg["cropH"]) : 600;
-                string capJson = await CaptureEvidenceShotAsync(outPath, boxesJson, cropX, cropY, cropW, cropH);
+                string capJson = await CaptureEvidenceShotAsyncForTab(tab, outPath, boxesJson, cropX, cropY, cropW, cropH);
                 if (!string.IsNullOrEmpty(reqId)) SendReply(reqId, capJson);
             }
             else if (type == "writeBinaryFileReq")
@@ -666,8 +1953,11 @@ internal sealed class MainForm : Form
             }
             else if (type == "webReady")
             {
-                _webBridgeReady = true;
-                FlushPendingOpenToWeb();
+                tab.BridgeReady = true;
+                if (ReferenceEquals(tab, _activeTab)) _webBridgeReady = true;
+                FlushPendingOpenForTab(tab);
+                NotifyTabHostIdentity(tab);
+                WriteAllTabRegFiles();
             }
             else if (type == "saveReq")
             {
@@ -697,7 +1987,7 @@ internal sealed class MainForm : Form
                 bool fullWin = msg.ContainsKey("fullWindow") && Convert.ToBoolean(msg["fullWindow"]);
                 try
                 {
-                    string b64 = await CaptureScreenshotBase64Async(cx, cy, cw, ch, fullWin);
+                    string b64 = await CaptureScreenshotBase64AsyncForTab(tab, cx, cy, cw, ch, fullWin);
                     var okDict = new Dictionary<string, object>();
                     okDict["ok"] = true; okDict["base64"] = b64;
                     SendReply(reqId, _json.Serialize(okDict));
@@ -789,17 +2079,103 @@ internal sealed class MainForm : Form
                     ProcessStartInfo psi = new ProcessStartInfo();
                     psi.FileName = exePath;
                     psi.UseShellExecute = false;
-                    psi.Arguments = (!string.IsNullOrEmpty(openPath) && File.Exists(openPath)) ? ("\"" + openPath + "\"") : "";
+                    psi.Arguments = "--new-window" + ((!string.IsNullOrEmpty(openPath) && File.Exists(openPath)) ? (" \"" + Path.GetFullPath(openPath) + "\"") : "");
                     Process.Start(psi);
                     SendReply(reqId, "{\"ok\":true}");
                 }
                 catch (Exception ex) { SendReply(reqId, "{\"ok\":false,\"error\":\"" + EscapeJsonString(ex.Message) + "\"}"); }
+            }
+            else if (type == "createTabReq")
+            {
+                string reqId = msg.ContainsKey("reqId") ? Convert.ToString(msg["reqId"]) : "";
+                string openPath = msg.ContainsKey("filePath") ? Convert.ToString(msg["filePath"]) : "";
+                var nt = await CreateAndShowNewTabAsync(openPath, null);
+                SendReply(reqId, "{\"ok\":true,\"tabId\":\"" + EscapeJsonString(nt.TabId) + "\"}");
+            }
+            else if (type == "openInNewTabReq")
+            {
+                string reqId = msg.ContainsKey("reqId") ? Convert.ToString(msg["reqId"]) : "";
+                string openPath = msg.ContainsKey("filePath") ? Convert.ToString(msg["filePath"]) : "";
+                string htmlC = msg.ContainsKey("content") ? Convert.ToString(msg["content"]) : null;
+                TabItem nt;
+                if (htmlC != null) nt = await CreateAndShowNewTabAsync(openPath, htmlC);
+                else nt = await CreateAndShowNewTabAsync(openPath, null);
+                SendReply(reqId, "{\"ok\":true,\"tabId\":\"" + EscapeJsonString(nt.TabId) + "\"}");
+            }
+            else if (type == "detachTabReq")
+            {
+                string reqId = msg.ContainsKey("reqId") ? Convert.ToString(msg["reqId"]) : "";
+                string tid = msg.ContainsKey("tabId") ? Convert.ToString(msg["tabId"]) : "";
+                TabItem targetT = FindTabById(tid) ?? tab;
+                SendReply(reqId, "{\"ok\":true}");
+                DetachTabToNewWindowAsync(targetT, 160, 120);
+            }
+            else if (type == "mergeFromWindowReq")
+            {
+                // Merge all tabs from another window (same process reparent OR cross-process adopt json)
+                string reqId = msg.ContainsKey("reqId") ? Convert.ToString(msg["reqId"]) : "";
+                int targetWinNum = msg.ContainsKey("winNum") ? Convert.ToInt32(msg["winNum"]) : 0;
+                int merged = await MergeWindowIntoThisWindowAsync(targetWinNum);
+                SendReply(reqId, "{\"ok\":true,\"merged\":" + merged + "}");
+            }
+            else if (type == "forceCloseSelfTabReq")
+            {
+                CloseTabImmediateAsync(tab);
+            }
+            else if (type == "closeTabReq")
+            {
+                string reqId = msg.ContainsKey("reqId") ? Convert.ToString(msg["reqId"]) : "";
+                string tid = msg.ContainsKey("tabId") ? Convert.ToString(msg["tabId"]) : "";
+                TabItem targetT = FindTabById(tid) ?? tab;
+                SendReply(reqId, "{\"ok\":true}");
+                RequestCloseTabAsync(targetT);
+            }
+            else if (type == "switchTabReq")
+            {
+                string reqId = msg.ContainsKey("reqId") ? Convert.ToString(msg["reqId"]) : "";
+                string tid = msg.ContainsKey("tabId") ? Convert.ToString(msg["tabId"]) : "";
+                int idxNum = msg.ContainsKey("index") ? Convert.ToInt32(msg["index"]) : -1;
+                if (!string.IsNullOrEmpty(tid)) { var tSw = FindTabById(tid); if (tSw != null) SwitchToTab(tSw); }
+                else if (idxNum >= 0) ActivateTabByIndex(idxNum);
+                else if (msg.ContainsKey("relative")) CycleTabs(Convert.ToInt32(msg["relative"]));
+                SendReply(reqId, "{\"ok\":true}");
+            }
+            else if (type == "mergeWindowIntoMeReq")
+            {
+                string reqId = msg.ContainsKey("reqId") ? Convert.ToString(msg["reqId"]) : "";
+                int fromWinNum = msg.ContainsKey("fromWinNum") ? Convert.ToInt32(msg["fromWinNum"]) : 0;
+                long fromHwnd = msg.ContainsKey("fromHwnd") ? Convert.ToInt64(msg["fromHwnd"]) : 0;
+                int cnt = await MergeWindowIntoThisWindowAsync(fromWinNum, fromHwnd);
+                SendReply(reqId, "{\"ok\":true,\"merged\":" + cnt + "}");
+            }
+            else if (type == "mergeIntoHostWindowReq")
+            {
+                string reqId = msg.ContainsKey("reqId") ? Convert.ToString(msg["reqId"]) : "";
+                int targetWinNum = msg.ContainsKey("targetWinNum") ? Convert.ToInt32(msg["targetWinNum"]) : 0;
+                long targetHwnd = msg.ContainsKey("targetHwnd") ? Convert.ToInt64(msg["targetHwnd"]) : 0;
+                MainForm targetF = LiveForms.Snapshot().FirstOrDefault(x => (targetWinNum > 0 && x.WinNum == targetWinNum) || (targetHwnd != 0 && x.Handle.ToInt64() == targetHwnd));
+                if (targetF != null && !ReferenceEquals(targetF, this))
+                {
+                    int mergedIn = await targetF.MergeWindowIntoThisWindowAsync(_winNum);
+                    SendReply(reqId, "{\"ok\":true,\"merged\":" + mergedIn + "}");
+                }
+                else
+                {
+                    SendReply(reqId, "{\"ok\":false,\"error\":\"未找到目标窗口（可能不在同一进程或已关闭），请使用窗口间的合并选择对话框\"}");
+                }
+            }
+            else if (type == "listLiveWindowsReq")
+            {
+                string reqId = msg.ContainsKey("reqId") ? Convert.ToString(msg["reqId"]) : "";
+                SendReply(reqId, ListLiveWindowsForFrontendJson());
             }
             else if (type == "activateWindowReq")
             {
                 string reqId = msg.ContainsKey("reqId") ? Convert.ToString(msg["reqId"]) : "";
                 try
                 {
+                    if (msg.ContainsKey("tabId")) { var tAct = FindTabById(Convert.ToString(msg["tabId"])); if (tAct != null) SwitchToTab(tAct); }
+                    else if (!ReferenceEquals(tab, _activeTab)) SwitchToTab(tab);
                     if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
                     Program.ShowWindow(this.Handle, 9);
                     Program.SetForegroundWindow(this.Handle);
@@ -811,9 +2187,13 @@ internal sealed class MainForm : Form
             else if (type == "getWindowIdentityReq")
             {
                 string reqId = msg.ContainsKey("reqId") ? Convert.ToString(msg["reqId"]) : "";
-                string sn = "1";
-                try { int di = _windowId.IndexOf('-'); if (_windowId.StartsWith("w") && di > 1) sn = _windowId.Substring(1, di - 1); } catch { }
-                SendReply(reqId, "{\"ok\":true,\"windowId\":\"" + EscapeJsonString(_windowId) + "\",\"windowNum\":\"" + EscapeJsonString(sn) + "\",\"port\":" + BridgePort + ",\"pid\":" + Process.GetCurrentProcess().Id + "}");
+                string sn = Convert.ToString(_winNum);
+                int bport = tab.BridgeListenerPort > 0 ? tab.BridgeListenerPort : BridgePort;
+                var idObj = new Dictionary<string, object>();
+                idObj["ok"] = true; idObj["windowId"] = tab.TabId; idObj["tabId"] = tab.TabId; idObj["hostWinId"] = _winNumId;
+                idObj["winNum"] = _winNum; idObj["windowNum"] = sn; idObj["shortTag"] = "窗口 " + _winNum;
+                idObj["port"] = bport; idObj["pid"] = Process.GetCurrentProcess().Id;
+                SendReply(reqId, _json.Serialize(idObj));
             }
             else if (type == "getMcpInfo")
             {
@@ -884,8 +2264,10 @@ internal sealed class MainForm : Form
             else if (type == "exitDecisionReq")
             {
                 string action = msg.ContainsKey("action") ? Convert.ToString(msg["action"]) : "";
-
-                HandleExitDecision(action);
+                string scope = msg.ContainsKey("scope") ? Convert.ToString(msg["scope"]) : "";
+                bool isTabPrompt = (scope == "tab") || tab.TabExitPromptActive;
+                if (isTabPrompt) HandleTabExitDecision(tab, action);
+                else HandleExitDecisionForWindowOrTab(tab, action);
             }
             else if (type == "watchStart")
             {
@@ -913,6 +2295,7 @@ internal sealed class MainForm : Form
                 string ignorePath = msg.ContainsKey("ignorePath") ? Convert.ToString(msg["ignorePath"]) : "";
                 if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
                     try { Directory.CreateDirectory(dir); } catch { }
+                _watchTab = tab;
                 StartWatchingDir(dir, ignorePath, extraDir);
                 string okJson = "{\"ok\":true,\"dir\":\"" + EscapeJsonString(dir) + "\"}";
                 if (!string.IsNullOrEmpty(reqId)) SendReply(reqId, okJson);
@@ -940,12 +2323,12 @@ internal sealed class MainForm : Form
             {
                 string reqId = msg.ContainsKey("reqId") ? Convert.ToString(msg["reqId"]) : "";
                 int port = msg.ContainsKey("port") ? Convert.ToInt32(msg["port"]) : 17863;
-                bool ok = StartLocalBridge(port);
-                if (!string.IsNullOrEmpty(reqId)) SendReply(reqId, "{\"ok\":" + (ok ? "true" : "false") + ",\"port\":" + BridgePort + "}");
+                bool ok = StartBridgeForTab(tab, port);
+                if (!string.IsNullOrEmpty(reqId)) SendReply(reqId, "{\"ok\":" + (ok ? "true" : "false") + ",\"port\":" + tab.BridgeListenerPort + "}");
             }
             else if (type == "mcpBridgeStop")
             {
-                StopLocalBridge();
+                StopBridgeForTab(tab);
             }
             else if (type == "mcpBridgeResult")
             {
@@ -1037,11 +2420,23 @@ internal sealed class MainForm : Form
         return s.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\r", "\\r").Replace("\n", "\\n");
     }
 
+    private readonly Dictionary<string, TabItem> _replyTargets = new Dictionary<string, TabItem>();
+    private readonly Dictionary<TabItem, bool> _closingTabsInProgress = new Dictionary<TabItem, bool>();
+
     private void SendReply(string reqId, string payloadJson)
     {
         try
         {
-            CoreWebView2 core = _webView != null ? _webView.CoreWebView2 : null;
+            TabItem target = null;
+            lock (_replyTargets)
+            {
+                if (!string.IsNullOrEmpty(reqId) && _replyTargets.TryGetValue(reqId, out target))
+                {
+                    _replyTargets.Remove(reqId);
+                }
+            }
+            CoreWebView2 core = target != null && target.WebView != null ? target.WebView.CoreWebView2
+                : (_activeTab != null && _activeTab.WebView != null ? _activeTab.WebView.CoreWebView2 : null);
             if (core != null)
             {
                 string envelope = "{\"__cwReply\":\"" + EscapeJsonString(reqId) + "\",\"payload\":" + (string.IsNullOrEmpty(payloadJson) ? "\"\"" : payloadJson) + "}";
@@ -1049,6 +2444,13 @@ internal sealed class MainForm : Form
             }
         }
         catch { }
+    }
+
+    private TabItem FindTabById(string tid)
+    {
+        if (string.IsNullOrEmpty(tid)) return null;
+        foreach (var t in _tabs) { if (string.Equals(t.TabId, tid, StringComparison.Ordinal) && !t.IsClosing) return t; }
+        return null;
     }
 
     private void OnDownloadStarting(object sender, CoreWebView2DownloadStartingEventArgs ev)
@@ -1279,12 +2681,12 @@ internal sealed class MainForm : Form
         catch { }
     }
 
-    private async System.Threading.Tasks.Task<string> CaptureEvidenceShotAsync(string outPath, string boxesJson, double cropX, double cropY, double cropW, double cropH)
+    private async System.Threading.Tasks.Task<string> CaptureEvidenceShotAsyncForTab(TabItem captureTab, string outPath, string boxesJson, double cropX, double cropY, double cropW, double cropH)
     {
         var res = new Dictionary<string, object>();
         try
         {
-            CoreWebView2 core = _webView != null ? _webView.CoreWebView2 : null;
+            CoreWebView2 core = captureTab != null && captureTab.WebView != null ? captureTab.WebView.CoreWebView2 : null;
             if (core == null) { res["ok"] = false; res["error"] = "浏览器内核未就绪"; return _json.Serialize(res); }
             using (var ms = new MemoryStream())
             {
@@ -1294,7 +2696,7 @@ internal sealed class MainForm : Form
                 using (var bmp = new Bitmap(fullImg))
                 {
                     // CapturePreview pixels correspond to logical CSS pixels scaled by rasterization scale (bounds).
-                    double vpW = Math.Max(1.0, _webView.Bounds.Width), vpH = Math.Max(1.0, _webView.Bounds.Height);
+                    double vpW = Math.Max(1.0, captureTab.WebView.Bounds.Width), vpH = Math.Max(1.0, _webView.Bounds.Height);
                     try
                     {
                         string iwStr = await core.ExecuteScriptAsync("window.innerWidth");
@@ -1773,11 +3175,16 @@ internal sealed class MainForm : Form
         return w;
     }
 
-    // ---------- Local MCP Bridge (127.0.0.1 only) ----------
-    public bool StartLocalBridge(int preferredPort)
+    // ---------- Per-Tab Local MCP Bridge (127.0.0.1 only, strict per-tab identity & routing) ----------
+
+    public bool StartBridgeForTab(TabItem tab, int preferredPort)
     {
-        if (_bridgeRunning) return true;
-        int[] ports = new int[25]; ports[0] = preferredPort; for (int pi = 1; pi < 25; pi++) ports[pi] = 17863 + (pi - 1);
+        if (tab == null || tab.IsClosing) return false;
+        if (tab.BridgeListenerRunning) return true;
+        int basePort = 17863;
+        int[] ports = new int[80];
+        for (int i = 0; i < 80; i++) ports[i] = basePort + ((preferredPort - basePort + i) % 80);
+
         foreach (int p in ports)
         {
             try
@@ -1785,145 +3192,134 @@ internal sealed class MainForm : Form
                 var l = new System.Net.HttpListener();
                 l.Prefixes.Add("http://127.0.0.1:" + p + "/");
                 l.Start();
-                _bridgeListener = l;
-                _bridgeRunning = true;
-                BridgePort = p;
-                // Persist port file so MCP server can discover it easily
+                tab.BridgeListener = l;
+                tab.BridgeListenerRunning = true;
+                tab.BridgeListenerPort = p;
+                if (!_bridgeRunning) { _bridgeRunning = true; BridgePort = p; }
+
+                // Legacy bridge_port.txt only first live tab
                 try
                 {
-                    WriteWindowRegFile();
                     string legacyPortFile = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "mcp", "bridge_port.txt");
                     if (!File.Exists(legacyPortFile)) File.WriteAllText(legacyPortFile, p.ToString(), new UTF8Encoding(false));
                 }
                 catch { }
-                System.Threading.Tasks.Task.Run(new System.Action(AcceptLoop));
+
+                WriteTabRegFile(tab);
+                System.Threading.Tasks.Task.Run(new System.Action(delegate { TabAcceptLoop(tab); }));
                 return true;
             }
             catch { continue; }
         }
-        _bridgeRunning = false;
         return false;
     }
 
-    private string FormatWindowTitle(string docTitle)
+    public void StopBridgeForTab(TabItem tab)
     {
-        string shortNum = "1";
-        try { int di = _windowId.IndexOf('-'); if (_windowId.StartsWith("w") && di > 1) shortNum = _windowId.Substring(1, di - 1); } catch { }
-        string t = string.IsNullOrWhiteSpace(docTitle) ? "" : docTitle.Trim();
-        if (t.Contains(" - 课件工作台")) t = t.Substring(0, t.IndexOf(" - 课件工作台")).Trim();
-        if (t == "课件工作台" || t.Contains("[窗口 ")) t = "";
-        string tag = "[窗口 " + shortNum + "]";
-        string result = t.Length == 0 ? ("课件工作台 " + tag) : (t + " - 课件工作台 " + tag);
-        try { WriteWindowRegFileWithTitle(result); } catch { }
-        return result;
+        if (tab == null) return;
+        tab.BridgeListenerRunning = false;
+        DeleteTabRegFile(tab);
+        try { if (tab.BridgeListener != null) { tab.BridgeListener.Stop(); tab.BridgeListener.Close(); } } catch { }
+        tab.BridgeListener = null;
+        tab.BridgeListenerPort = 0;
     }
 
-    // Query DOM #filename to give the WinForms title bar a meaningful name for taskbar/Alt+Tab recognition
-    private async void SyncWindowTitleFromDomAsync()
+    public void DeleteTabRegFile(TabItem tab)
     {
         try
         {
-            if (_webView == null || _webView.CoreWebView2 == null) return;
-            string raw = await _webView.CoreWebView2.ExecuteScriptAsync("(function(){var fn=document.getElementById('filename');if(fn&&fn.textContent.trim())return fn.textContent.trim();return document.title||''})()");
-            string val = _json.Deserialize<string>(raw) ?? "";
-            string formatted = FormatWindowTitle(val);
-            string captured = formatted;
-            this.BeginInvoke(new Action(delegate { try { Text = captured; WriteWindowRegFileWithTitle(captured); } catch { } }));
+            string rf = TabRegFilePathFor(tab);
+            if (!string.IsNullOrEmpty(rf) && File.Exists(rf)) File.Delete(rf);
         }
         catch { }
+        tab.RegFilePath = "";
     }
 
-    private string _lastFormattedTitle = "";
-    private void WriteWindowRegFile()
+    private string TabRegFilePathFor(TabItem tab)
     {
-        try
-        {
-            string title = Text ?? "课件工作台";
-            WriteWindowRegFileWithTitle(title);
-        }
-        catch { }
-    }
-
-    private void WriteWindowRegFileWithTitle(string title)
-    {
-        if (!_bridgeRunning || BridgePort <= 0) return;
-        _lastFormattedTitle = title;
         string portsDir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "mcp", "ports");
-        if (!Directory.Exists(portsDir)) Directory.CreateDirectory(portsDir);
-        _windowRegFile = Path.Combine(portsDir, _windowId + ".json");
-        var d = new Dictionary<string, object>();
-        d["windowId"] = _windowId;
-        d["pid"] = Process.GetCurrentProcess().Id;
-        d["port"] = BridgePort;
-        d["title"] = title;
-        d["shortTag"] = "窗口 " + shortWinNum();
-        d["updatedAt"] = DateTime.Now.ToString("HH:mm:ss");
-        string tmp = _windowRegFile + ".tmp";
-        File.WriteAllText(tmp, _json.Serialize(d), new UTF8Encoding(false));
-        if (File.Exists(_windowRegFile)) File.Delete(_windowRegFile);
-        File.Move(tmp, _windowRegFile);
+        return Path.Combine(portsDir, tab.TabId + ".json");
     }
 
-    private string shortWinNum()
+    private void WriteTabRegFile(TabItem tab)
     {
-        try { int di = _windowId.IndexOf('-'); if (_windowId.StartsWith("w") && di > 1) return _windowId.Substring(1, di - 1); } catch { }
-        return "1";
-    }
-
-    private string ListAllLiveWindowRegistryJson()
-    {
-        WriteWindowRegFile();
-        var list = new List<Dictionary<string, object>>();
+        if (tab == null || !tab.BridgeListenerRunning || tab.BridgeListenerPort <= 0 || tab.IsClosing) return;
         try
         {
             string portsDir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "mcp", "ports");
-            if (Directory.Exists(portsDir))
-            {
-                foreach (string f in Directory.GetFiles(portsDir, "*.json"))
-                {
-                    try
-                    {
-                        var d = _json.Deserialize<Dictionary<string, object>>(File.ReadAllText(f, Encoding.UTF8));
-                        if (d == null || !d.ContainsKey("pid")) continue;
-                        int pid = Convert.ToInt32(d["pid"]);
-                        try
-                        {
-                            var pr = Process.GetProcessById(pid);
-                            if (pr.HasExited) throw new Exception("dead");
-                            if (!d.ContainsKey("windowId")) d["windowId"] = Path.GetFileNameWithoutExtension(f);
-                            list.Add(d);
-                        }
-                        catch { try { File.Delete(f); } catch { } }
-                    }
-                    catch { }
-                }
-            }
+            if (!Directory.Exists(portsDir)) Directory.CreateDirectory(portsDir);
+            string file = TabRegFilePathFor(tab);
+            tab.RegFilePath = file;
+            string t = tab.Title;
+            string tabDisp = (string.IsNullOrEmpty(t) || t == "新标签页") ? "新标签页" : t;
+            MainForm hf = tab.HostForm != null ? tab.HostForm : this;
+            string title = (string.IsNullOrEmpty(t) || t == "新标签页") ? ("课件工作台 [窗口 " + hf._winNum + "]") : (t + " - 课件工作台 [窗口 " + hf._winNum + "]");
+            var d = new Dictionary<string, object>();
+            d["windowId"] = tab.TabId;       // Per-TAB unique identity (MCP binds to a specific tab!)
+            d["tabId"] = tab.TabId;
+            d["hostWinId"] = _winNumId;
+            d["winNum"] = hf._winNum;
+            d["windowNum"] = hf._winNum.ToString();
+            d["tabIndex"] = hf._tabs.IndexOf(tab) + 1;
+            d["tabCount"] = hf._tabs.Count;
+            d["isActiveTab"] = ReferenceEquals(tab, hf._activeTab);
+            d["shortTag"] = "窗口 " + hf._winNum;
+            d["tabLabel"] = "窗口 " + hf._winNum + "·标签 " + (hf._tabs.IndexOf(tab) + 1);
+            d["pid"] = Process.GetCurrentProcess().Id;
+            d["port"] = tab.BridgeListenerPort;
+            d["title"] = title;
+            d["fileName"] = tabDisp;
+            d["updatedAt"] = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff");
+            string tmp = file + ".tmp_" + Guid.NewGuid().ToString("N").Substring(0, 4);
+            File.WriteAllText(tmp, _json.Serialize(d), new UTF8Encoding(false));
+            if (File.Exists(file)) File.Delete(file);
+            File.Move(tmp, file);
         }
         catch { }
-        return _json.Serialize(list);
+    }
+
+    private void WriteAllTabRegFiles()
+    {
+        foreach (var t in _tabs.ToArray()) { try { WriteTabRegFile(t); } catch { } }
+    }
+
+    private void WriteWindowRegFile()
+    {
+        WriteAllTabRegFiles();
+    }
+
+    public bool StartLocalBridge(int preferredPort)
+    {
+        if (_activeTab != null) return StartBridgeForTab(_activeTab, preferredPort);
+        return _bridgeRunning;
     }
 
     public void StopLocalBridge()
     {
+        foreach (var t in _tabs.ToArray()) StopBridgeForTab(t);
         _bridgeRunning = false;
-        try { if (!string.IsNullOrEmpty(_windowRegFile) && File.Exists(_windowRegFile)) File.Delete(_windowRegFile); } catch { }
-        _windowRegFile = null;
-        try { if (_bridgeListener != null) { _bridgeListener.Stop(); _bridgeListener.Close(); } } catch { }
-        _bridgeListener = null;
     }
 
-    private async void AcceptLoop()
+    private void TabAcceptLoop(TabItem tab)
     {
-        while (_bridgeRunning && _bridgeListener != null)
+        while (tab.BridgeListenerRunning && tab.BridgeListener != null)
         {
             System.Net.HttpListenerContext ctx;
-            try { ctx = await _bridgeListener.GetContextAsync(); }
+            try { ctx = tab.BridgeListener.GetContext(); }
             catch { break; }
-            System.Threading.Tasks.Task.Run(delegate { return HandleBridgeRequestAsync(ctx); });
+            MainForm hf = tab.HostForm != null ? tab.HostForm : this;
+            System.Threading.Tasks.Task.Run(delegate { return hf.HandleBridgeRequestForTabAsync(tab, ctx); });
         }
     }
 
-    private async System.Threading.Tasks.Task HandleBridgeRequestAsync(System.Net.HttpListenerContext ctx)
+
+
+    private System.Net.HttpListenerContext awaitGetContextSync(System.Net.HttpListener l)
+    {
+        return l.GetContext();
+    }
+
+    private async System.Threading.Tasks.Task HandleBridgeRequestForTabAsync(TabItem tab, System.Net.HttpListenerContext ctx)
     {
         string path = ctx.Request.Url.AbsolutePath.Trim('/');
         string body = "{}";
@@ -1939,7 +3335,17 @@ internal sealed class MainForm : Form
         {
             if (path == "health" || path == "ping")
             {
-                responseJson = "{\"ok\":true,\"app\":\"课件工作台\",\"bridge\":true,\"port\":" + BridgePort + ",\"windowId\":\"" + EscapeJsonString(_windowId) + "\",\"pid\":" + Process.GetCurrentProcess().Id + ",\"title\":\"" + EscapeJsonString(string.IsNullOrEmpty(_lastFormattedTitle) ? Text : _lastFormattedTitle) + "\"}";
+                var h = new Dictionary<string, object>();
+                h["ok"] = true; h["app"] = "课件工作台"; h["bridge"] = true;
+                h["port"] = tab.BridgeListenerPort;
+                h["windowId"] = tab.TabId;   // Tab identity as windowId for MCP binding
+                h["tabId"] = tab.TabId;
+                h["winNum"] = _winNum;
+                h["hostWinId"] = _winNumId;
+                MainForm hostForHealth = tab.HostForm != null ? tab.HostForm : this; h["isActiveTab"] = ReferenceEquals(tab, hostForHealth._activeTab);
+                h["pid"] = Process.GetCurrentProcess().Id;
+                h["title"] = tab.Title ?? "";
+                responseJson = _json.Serialize(h);
             }
             else if (path == "exec")
             {
@@ -1947,28 +3353,75 @@ internal sealed class MainForm : Form
                 string tool = req.ContainsKey("tool") ? Convert.ToString(req["tool"]) : "";
                 string argsJson = req.ContainsKey("args") ? _json.Serialize(req["args"]) : "{}";
                 string expectedWinId = req.ContainsKey("expectedWindowId") ? Convert.ToString(req["expectedWindowId"]) : "";
-                if (!string.IsNullOrEmpty(expectedWinId) && !string.Equals(expectedWinId, _windowId, StringComparison.Ordinal))
+
+                // STRICT: target must be THIS tab (never another tab of the same window, never a closed tab)
+                MainForm hostF = tab.HostForm != null ? tab.HostForm : this;
+                if (tab.IsClosing || !hostF._tabs.Contains(tab))
                 {
-                    string mismatchJson = "{\"ok\":false,\"windowMismatch\":true,\"actualWindowId\":\"" + EscapeJsonString(_windowId) + "\",\"expectedWindowId\":\"" + EscapeJsonString(expectedWinId) + "\",\"error\":\"请求指定的目标窗口与当前窗口不一致，已拒绝执行以防误改。\"}";
-                    try { byte[] mb = Encoding.UTF8.GetBytes(mismatchJson); ctx.Response.StatusCode = 200; ctx.Response.ContentType = "application/json; charset=utf-8"; ctx.Response.OutputStream.Write(mb, 0, mb.Length); ctx.Response.Close(); } catch { }
+                    responseJson = "{\"ok\":false,\"targetWindowClosed\":true,\"error\":\"目标标签页已被关闭，已拒绝执行以保护其他标签页。\"}";
+                    WriteHttpResponse(ctx, responseJson);
                     return;
                 }
+                if (!string.IsNullOrEmpty(expectedWinId) && !string.Equals(expectedWinId, tab.TabId, StringComparison.Ordinal))
+                {
+                    responseJson = "{\"ok\":false,\"windowMismatch\":true,\"actualWindowId\":\"" + EscapeJsonString(tab.TabId) + "\",\"expectedWindowId\":\"" + EscapeJsonString(expectedWinId) + "\",\"error\":\"请求指定的目标标签与当前标签不一致，已拒绝执行以防误改。\"}";
+                    WriteHttpResponse(ctx, responseJson);
+                    return;
+                }
+                if (string.Equals(tool, "__exportForMerge", StringComparison.Ordinal))
+                {
+                    string htmlOut = await hostF.ExportTabHtmlWithNotesAsync(tab);
+                    string fpOut = "";
+                    try
+                    {
+                        string r = await tab.WebView.CoreWebView2.ExecuteScriptAsync("String(typeof knownSavePath!=='undefined'?knownSavePath:'')");
+                        fpOut = hostF._json.Deserialize<string>(r) ?? "";
+                    }
+                    catch { }
+                    var eo = new Dictionary<string, object> { { "ok", true }, { "html", htmlOut }, { "filePath", fpOut }, { "title", tab.Title } };
+                    WriteHttpResponse(ctx, hostF._json.Serialize(eo));
+                    return;
+                }
+                if (string.Equals(tool, "__closeAfterMerge", StringComparison.Ordinal))
+                {
+                    MainForm hf2 = tab.HostForm != null ? tab.HostForm : this;
+                    WriteHttpResponse(ctx, "{\"ok\":true}");
+                    hf2.BeginInvoke(new Action(delegate { var __ = hf2.CloseTabImmediateAsync(tab); }));
+                    return;
+                }
+
                 if (string.IsNullOrEmpty(argsJson)) argsJson = "{}";
 
-                // Dispatch to WebView2 JS on UI thread and await result
-                string callId = "mc" + (++_mcpReqSeq) + "_" + Guid.NewGuid().ToString("N").Substring(0, 6);
+                string callId = "mc" + Guid.NewGuid().ToString("N").Substring(0, 12);
                 var tcs = new System.Threading.Tasks.TaskCompletionSource<string>(System.Threading.Tasks.TaskCreationOptions.RunContinuationsAsynchronously);
-                lock (_pendingMcpCalls) { _pendingMcpCalls[callId] = tcs; }
+                lock (_mcpCallsLock) { _pendingMcpCalls[callId] = tcs; }
 
-                BeginInvoke(new Action(delegate
+                // If tool activates window or explicitly brings tab to front, switch to that tab first
+                if (string.Equals(tool, "activate_window", StringComparison.OrdinalIgnoreCase) || string.Equals(tool, "activate_target_window", StringComparison.OrdinalIgnoreCase))
+                {
+                    hostF.BeginInvoke(new Action(delegate
+                    {
+                        try
+                        {
+                            hostF.SwitchToTab(tab);
+                            if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+                            Program.ShowWindow(Handle, 9);
+                            Program.SetForegroundWindow(Handle);
+                            Activate();
+                        }
+                        catch { }
+                    }));
+                }
+
+                hostF.BeginInvoke(new Action(delegate
                 {
                     try
                     {
-                        CoreWebView2 core = _webView != null ? _webView.CoreWebView2 : null;
+                        CoreWebView2 core = (tab != null && !tab.IsClosing && tab.WebView != null) ? tab.WebView.CoreWebView2 : null;
                         if (core == null)
                         {
-                            lock (_pendingMcpCalls) { _pendingMcpCalls.Remove(callId); }
-                            tcs.TrySetResult("{\"ok\":false,\"error\":\"工作台窗口未就绪\"}");
+                            lock (_mcpCallsLock) { _pendingMcpCalls.Remove(callId); }
+                            tcs.TrySetResult("{\"ok\":false,\"targetWindowClosed\":true,\"error\":\"目标标签页已关闭，未执行任何操作\"}");
                             return;
                         }
                         string cmd = "{\"action\":\"mcpExec\",\"callId\":\"" + callId + "\",\"tool\":\"" + EscapeJsonString(tool) + "\",\"args\":" + argsJson + "}";
@@ -1976,7 +3429,7 @@ internal sealed class MainForm : Form
                     }
                     catch (Exception ex)
                     {
-                        lock (_pendingMcpCalls) { _pendingMcpCalls.Remove(callId); }
+                        lock (_mcpCallsLock) { _pendingMcpCalls.Remove(callId); }
                         tcs.TrySetResult("{\"ok\":false,\"error\":\"" + EscapeJsonString(ex.Message) + "\"}");
                     }
                 }));
@@ -1985,12 +3438,12 @@ internal sealed class MainForm : Form
                 if (completed == tcs.Task)
                 {
                     responseJson = await tcs.Task;
-                    try { WriteWindowRegFile(); } catch { }
+                    try { WriteTabRegFile(tab); } catch { }
                 }
                 else
                 {
-                    lock (_pendingMcpCalls) { _pendingMcpCalls.Remove(callId); }
-                    responseJson = "{\"ok\":false,\"error\":\"工作台响应超时（可能正在弹窗或卡在外部对话框）\"}";
+                    lock (_mcpCallsLock) { _pendingMcpCalls.Remove(callId); }
+                    responseJson = "{\"ok\":false,\"error\":\"目标标签页响应超时（可能正在弹窗或被阻塞）\"}";
                 }
             }
         }
@@ -1999,9 +3452,14 @@ internal sealed class MainForm : Form
             responseJson = "{\"ok\":false,\"error\":\"" + EscapeJsonString(ex.Message) + "\"}";
         }
 
+        WriteHttpResponse(ctx, responseJson);
+    }
+
+    private static async void WriteHttpResponse(System.Net.HttpListenerContext ctx, string responseJson)
+    {
         try
         {
-            byte[] buf = Encoding.UTF8.GetBytes(responseJson);
+            byte[] buf = Encoding.UTF8.GetBytes(responseJson ?? "{}");
             ctx.Response.StatusCode = 200;
             ctx.Response.ContentType = "application/json; charset=utf-8";
             ctx.Response.Headers.Add("Access-Control-Allow-Origin", "*");
@@ -2010,6 +3468,194 @@ internal sealed class MainForm : Form
             ctx.Response.Close();
         }
         catch { }
+    }
+
+    private string ListLiveWindowsForFrontendJson()
+    {
+        WriteAllTabRegFiles();
+        var items = new List<Dictionary<string, object>>();
+        // Sibling MainForms in THIS process can be merged instantly via reparent (zero state loss)
+        var sameProcForms = LiveForms.Snapshot();
+        foreach (var f in sameProcForms)
+        {
+            if (ReferenceEquals(f, this)) continue;
+            try { items.Add(new Dictionary<string, object> { { "winNum", f.WinNum }, { "pid", Process.GetCurrentProcess().Id }, { "title", f.Text }, { "sameProcess", true } }); } catch { }
+        }
+        // Other processes' windows via registry
+        try
+        {
+            string portsDir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "mcp", "ports");
+            var byWinNum = new Dictionary<int, string>();
+            foreach (string fp in Directory.GetFiles(portsDir, "*.json"))
+            {
+                try
+                {
+                    var d = _json.Deserialize<Dictionary<string, object>>(File.ReadAllText(fp, Encoding.UTF8));
+                    if (d == null || !d.ContainsKey("winNum")) continue;
+                    int wn = Convert.ToInt32(d["winNum"]);
+                    if (wn == _winNum) continue;
+                    int pid = d.ContainsKey("pid") ? Convert.ToInt32(d["pid"]) : 0;
+                    bool alive = false;
+                    try { var pr = Process.GetProcessById(pid); alive = !pr.HasExited; } catch { }
+                    if (!alive) continue;
+                    if (!byWinNum.ContainsKey(wn)) byWinNum[wn] = Convert.ToString(d.ContainsKey("title") ? d["title"] : ("窗口 " + wn));
+                }
+                catch { }
+            }
+            foreach (var kv in byWinNum)
+            {
+                items.Add(new Dictionary<string, object> { { "winNum", kv.Key }, { "title", kv.Value }, { "sameProcess", false } });
+            }
+        }
+        catch { }
+        return _json.Serialize(new Dictionary<string, object> { { "ok", true }, { "windows", items }, { "selfWinNum", _winNum } });
+    }
+
+    // Merge another window's tabs into THIS window as tabs.
+    private async System.Threading.Tasks.Task<int> MergeWindowIntoThisWindowAsync(int targetWinNum, long fromHwnd = 0)
+    {
+        int merged = 0;
+        // 1) Same-process windows -> TRUE WebView2 control reparent (keeps live DOM, notes, undo stack!)
+        var forms = LiveForms.Snapshot();
+        foreach (var f in forms)
+        {
+            if (ReferenceEquals(f, this)) continue;
+            if (fromHwnd != 0 && f.Handle.ToInt64() != fromHwnd && f.WinNum != targetWinNum) continue;
+            if (fromHwnd == 0 && f.WinNum != targetWinNum) continue;
+            var srcTabs = f.GetTabSnapshot();
+            foreach (var st in srcTabs)
+            {
+                var moved = await f.AdoptExistingTabIntoThisAsync(st, this);
+                if (moved) merged++;
+            }
+            if (merged > 0) return merged;
+        }
+
+        // 2) Cross-process window -> read its tabs via registry (ports) and pull HTML + notes from each tab via bridge /exec
+        // To keep implementation safe & simple, ask the target process's active window to hand its tabs via temporary adopt JSON files.
+        string portsDir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "mcp", "ports");
+        var regFiles = new List<string>();
+        foreach (string fp in Directory.GetFiles(portsDir, "*.json"))
+        {
+            try
+            {
+                var d = _json.Deserialize<Dictionary<string, object>>(File.ReadAllText(fp, Encoding.UTF8));
+                if (d != null && Convert.ToInt32(d.ContainsKey("winNum") ? d["winNum"] : 0) == targetWinNum && Convert.ToInt32(d.ContainsKey("port") ? d["port"] : 0) > 0)
+                    regFiles.Add(fp);
+            }
+            catch { }
+        }
+        foreach (string fp in regFiles)
+        {
+            try
+            {
+                var d = _json.Deserialize<Dictionary<string, object>>(File.ReadAllText(fp, Encoding.UTF8));
+                int port = Convert.ToInt32(d["port"]);
+                string wid = Convert.ToString(d["windowId"]);
+                string title = Convert.ToString(d["fileName"]);
+                var reqBody = _json.Serialize(new Dictionary<string, object>
+                {
+                    { "tool", "__exportForMerge" },
+                    { "args", new Dictionary<string, object>() },
+                    { "expectedWindowId", wid }
+                });
+                string respJson = await HttpPostLocalSync(port, "/exec", reqBody, 15000);
+                var resp = _json.Deserialize<Dictionary<string, object>>(respJson);
+                string html = (resp != null && resp.ContainsKey("html")) ? Convert.ToString(resp["html"]) : "";
+                string fpath = (resp != null && resp.ContainsKey("filePath")) ? Convert.ToString(resp["filePath"]) : "";
+                if (!string.IsNullOrWhiteSpace(html))
+                {
+                    var nt = await CreateAndShowNewTabAsync(null, html);
+                    if (nt != null && nt.WebView != null)
+                    {
+                        nt.Title = title;
+                        for (int w = 0; w < 30 && !nt.BridgeReady; w++) await System.Threading.Tasks.Task.Delay(200);
+                        string setJs = "try{knownSavePath=" + _json.Serialize(fpath ?? "") + ";filename=" + _json.Serialize(title ?? "网页.html") + ";$('filename').textContent=filename;update()}catch(e){}";
+                        await nt.WebView.CoreWebView2.ExecuteScriptAsync(setJs);
+                    }
+                    // Ask source tab to close itself silently now that it moved (dispatch postMessage to its tab by bridge)
+                    await HttpPostLocalSync(port, "/exec", _json.Serialize(new Dictionary<string, object>
+                    {
+                        { "tool", "__closeAfterMerge" },
+                        { "args", new Dictionary<string, object>() },
+                        { "expectedWindowId", wid }
+                    }), 8000);
+                    merged++;
+                }
+            }
+            catch { }
+        }
+        return merged;
+    }
+
+    private List<TabItem> GetTabSnapshot() { return new List<TabItem>(_tabs); }
+
+    // TRUE in-process reparent: move a live WebView2 control + its TabItem from source form to this form, zero reload!
+    public async System.Threading.Tasks.Task<bool> AdoptExistingTabIntoThisAsync(TabItem tab, MainForm targetForm)
+    {
+        return await targetForm.ImportLiveWebViewTabAsync(this, tab);
+    }
+
+    public async System.Threading.Tasks.Task<bool> ImportLiveWebViewTabAsync(MainForm sourceForm, TabItem tab)
+    {
+        try
+        {
+            if (tab == null || !sourceForm._tabs.Contains(tab) || tab.IsClosing) return false;
+
+            // Stop source bridge HTTP listener? Keep its port & listener alive so existing AI bindings keep working!
+            // Only update tab.HostForm to point to THIS form (new host window). Bridge routes through tab.HostForm dynamically.
+            sourceForm._tabs.Remove(tab);
+            tab.WebView.Visible = false;
+            sourceForm.Controls.Remove(tab.WebView);
+            sourceForm.WriteAllTabRegFiles();
+            sourceForm.RedrawTabStrip();
+
+            tab.HostForm = this;
+            _tabs.Add(tab);
+            Controls.Add(tab.WebView);
+
+            SwitchToTab(tab);
+            NotifyTabHostIdentity(tab);
+            WriteAllTabRegFiles();
+
+            if (sourceForm._tabs.Count == 0)
+            {
+                sourceForm._exitApproved = true;
+                sourceForm._forceClose = true;
+                sourceForm.Close();
+            }
+            else
+            {
+                sourceForm.UpdateWindowTitleForActiveTab();
+            }
+            await System.Threading.Tasks.Task.Delay(1);
+            return true;
+        }
+        catch { return false; }
+    }
+
+
+
+    private static System.Threading.Tasks.Task<string> HttpPostLocalSync(int port, string path, string jsonBody, int timeoutMs)
+    {
+        return System.Threading.Tasks.Task.Factory.StartNew(delegate
+        {
+            try
+            {
+                var req = (System.Net.HttpWebRequest)System.Net.WebRequest.Create("http://127.0.0.1:" + port + path);
+                req.Method = "POST";
+                req.ContentType = "application/json; charset=utf-8";
+                req.Timeout = timeoutMs;
+                req.ReadWriteTimeout = timeoutMs;
+                byte[] bytes = Encoding.UTF8.GetBytes(jsonBody ?? "{}");
+                req.ContentLength = bytes.Length;
+                using (var st = req.GetRequestStream()) st.Write(bytes, 0, bytes.Length);
+                using (var resp = (System.Net.HttpWebResponse)req.GetResponse())
+                using (var sr = new System.IO.StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                    return sr.ReadToEnd();
+            }
+            catch (Exception ex) { return "{\"ok\":false,\"error\":\"" + EscapeJsonStringStatic(ex.Message) + "\"}"; }
+        });
     }
 
     public string NativeSaveHtml(string suggestedName, string kind, string content, string knownPath)
@@ -2244,8 +3890,8 @@ internal sealed class MainForm : Form
                     payload["name"] = Path.GetFileName(full);
                     payload["content"] = content;
                     string json = _json.Serialize(payload);
-                    CoreWebView2 core = _webView != null ? _webView.CoreWebView2 : null;
-                    if (core != null) core.PostWebMessageAsString(json);
+                    TabItem watchTargetTab = _watchTab != null ? _watchTab : _activeTab;
+                    if (watchTargetTab != null && !watchTargetTab.IsClosing && watchTargetTab.WebView != null && watchTargetTab.WebView.CoreWebView2 != null) watchTargetTab.WebView.CoreWebView2.PostWebMessageAsString(json);
                 }));
             }, null, 1200, System.Threading.Timeout.Infinite);
         }
@@ -2381,40 +4027,22 @@ internal sealed class MainForm : Form
     private void OpenContentInWeb(string content, string fileName, bool confirmOverwrite, string fullPath)
     {
         if (!string.IsNullOrEmpty(fullPath)) { RecordRecentFile(fullPath); _currentSavePath = fullPath; }
-        if (!_webBridgeReady)
-        {
-            _pendingOpenContent = content;
-            _pendingOpenName = fileName;
-            _pendingOpenConfirm = confirmOverwrite;
-            _pendingOpenPath = fullPath;
-            return;
-        }
-        PostToWeb("openHtml", fileName, confirmOverwrite, "", fullPath ?? "", content);
+        if (_activeTab == null) return;
+        _activeTab.PendingContent = content;
+        _activeTab.PendingName = fileName;
+        _activeTab.PendingConfirm = confirmOverwrite;
+        _activeTab.PendingPath = fullPath;
+        FlushPendingOpenForTab(_activeTab);
     }
 
     private void FlushPendingOpenToWeb()
     {
-        if (_webBridgeReady && _pendingOpenContent != null)
-        {
-            string c = _pendingOpenContent, n = _pendingOpenName, p = _pendingOpenPath;
-            bool f = _pendingOpenConfirm;
-            _pendingOpenContent = null; _pendingOpenName = null; _pendingOpenPath = null;
-            PostToWeb("openHtml", n, f, "", p ?? "", c);
-        }
+        if (_activeTab != null) FlushPendingOpenForTab(_activeTab);
     }
 
     private void PostToWeb(string action, string name, bool flag, string kind, string extra, string content)
     {
-        var payload = new Dictionary<string, object>();
-        payload["action"] = action;
-        payload["name"] = name;
-        payload["flag"] = flag;
-        payload["kind"] = kind;
-        payload["extra"] = extra;
-        if (content != null) payload["content"] = content;
-
-        CoreWebView2 core = _webView != null ? _webView.CoreWebView2 : null;
-        if (core != null) core.PostWebMessageAsString(_json.Serialize(payload));
+        if (_activeTab != null) PostToTabCore(_activeTab, action, name, flag, kind, extra, content);
     }
 
     private void PostToWeb(string action, string name, bool flag, string kind, string extra)
@@ -2738,8 +4366,9 @@ internal sealed class MainForm : Form
         res["nodeCommand"] = nodeCmd;
         res["configJson"] = pretty;
         res["clients"] = DetectMcpClients();
-        res["bridgeRunning"] = BridgeRunning;
-        res["bridgePort"] = BridgePort;
+        int bp = (_activeTab != null && _activeTab.BridgeListenerPort > 0) ? _activeTab.BridgeListenerPort : BridgePort;
+        res["bridgeRunning"] = bp > 0;
+        res["bridgePort"] = bp;
         return _json.Serialize(res);
     }
 
@@ -2924,9 +4553,9 @@ internal sealed class MainForm : Form
         return s.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\r", "\\r").Replace("\n", "\\n").Replace("\t", "\\t");
     }
 
-    private async System.Threading.Tasks.Task<string> CaptureScreenshotBase64Async(double cropX, double cropY, double cropW, double cropH, bool fullWindow)
+    private async System.Threading.Tasks.Task<string> CaptureScreenshotBase64AsyncForTab(TabItem captureTab, double cropX, double cropY, double cropW, double cropH, bool fullWindow)
     {
-        CoreWebView2 core = _webView != null ? _webView.CoreWebView2 : null;
+        CoreWebView2 core = captureTab != null && captureTab.WebView != null ? captureTab.WebView.CoreWebView2 : null;
         if (core == null) throw new Exception("浏览器内核未就绪");
         using (var ms = new MemoryStream())
         {
@@ -2936,7 +4565,7 @@ internal sealed class MainForm : Form
             using (var bmp = new Bitmap(fullImg))
             {
                 if (fullWindow) { return Convert.ToBase64String(ms.ToArray()); }
-                double vpW = Math.Max(1.0, _webView.Bounds.Width), vpH = Math.Max(1.0, _webView.Bounds.Height);
+                double vpW = Math.Max(1.0, captureTab.WebView.Bounds.Width), vpH = Math.Max(1.0, _webView.Bounds.Height);
                 try
                 {
                     string iwStr = await core.ExecuteScriptAsync("window.innerWidth");
@@ -2967,32 +4596,25 @@ internal sealed class MainForm : Form
 
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
-
         bool userTriggered = e.CloseReason == CloseReason.UserClosing
                           || e.CloseReason == CloseReason.TaskManagerClosing
                           || e.CloseReason == CloseReason.MdiFormClosing;
         if (_sessionEnding || e.CloseReason == CloseReason.WindowsShutDown || e.CloseReason == CloseReason.ApplicationExitCall)
             userTriggered = false;
 
-        if (!_exitApproved && !_forceClose && userTriggered && _webView != null && _webView.CoreWebView2 != null)
+        if (!_exitApproved && !_forceClose && userTriggered)
         {
-            // Cancel synchronously; web page shows our unified exit confirmation UI (never Windows MessageBox).
+            // Cancel synchronously; iterate ALL tabs of this window and prompt dirty tabs one by one.
             e.Cancel = true;
             base.OnFormClosing(e);
-            RequestWebExitPrompt();
+            BeginWindowExitCheckAsync();
             return;
         }
 
-        // Exit is truly approved: stop background watchers/bridge only now (never on cancelled close).
+        // Exit is truly approved: stop background watchers/bridges and clean tab registries now.
         try { StopWatchingDir(); } catch { }
         try { StopLocalBridge(); } catch { }
         base.OnFormClosing(e);
-    }
-
-    protected override void OnClosed(EventArgs e)
-    {
-        base.OnClosed(e);
-        try { CwDataDir.CleanupEphemeral(); } catch { }
     }
 
     private void ShowInAppToast(string message)
@@ -3005,74 +4627,6 @@ internal sealed class MainForm : Form
             core.ExecuteScriptAsync(js);
         }
         catch { }
-    }
-
-    private void RequestWebExitPrompt()
-    {
-        CoreWebView2 core = _webView != null ? _webView.CoreWebView2 : null;
-        if (core == null)
-        {
-            _exitApproved = true;
-            _forceClose = true;
-            Close();
-            return;
-        }
-
-        // JS itself guarantees single-instance via #cwExitOverlay; never block re-entry on C# side after user pressed Esc.
-        System.Threading.Tasks.Task<string> execTask = core.ExecuteScriptAsync("(function(){if(window.__showUnifiedExitDialog){window.__showUnifiedExitDialog();return 'ok'}return 'no-api'})()");
-        System.Threading.Tasks.Task timeoutTask = System.Threading.Tasks.Task.Delay(3500);
-        System.Threading.Tasks.Task.WhenAny(execTask, timeoutTask).ContinueWith(t =>
-        {
-            if (IsDisposed || _exitApproved || _forceClose) return;
-            bool apiRespondedOk = false;
-            try
-            {
-                apiRespondedOk = (t.Result == execTask && execTask.Result != null && execTask.Result.IndexOf("ok") >= 0);
-            }
-            catch { apiRespondedOk = false; }
-
-            if (!apiRespondedOk)
-            {
-                // Either web dialog API not loaded yet or JS busy. If another dialog[open] exists on web side, our request was likely queued — check once more shortly.
-                this.BeginInvoke(new Action(delegate
-                {
-                    if (IsDisposed || _exitApproved || _forceClose) return;
-                    try
-                    {
-                        core.ExecuteScriptAsync("(function(){return !!document.querySelector('dialog[open]')})()").ContinueWith(t2 =>
-                        {
-                            bool anyDlg = true;
-                            try { anyDlg = (t2.Result != null && t2.Result.IndexOf("true") >= 0); } catch { anyDlg = true; }
-                            if (!anyDlg && !IsDisposed && !_exitApproved && !_forceClose)
-                            {
-                                this.BeginInvoke(new Action(delegate
-                                {
-                                    if (!IsDisposed && !_exitApproved && !_forceClose) ShowNativeStyledExitFallback();
-                                }));
-                            }
-                        });
-                    }
-                    catch { }
-                }));
-            }
-        });
-    }
-
-    private void HandleExitDecision(string action)
-    {
-        if (IsDisposed) return;
-        if (action == "cancel")
-        {
-            _exitApproved = false;
-            if (_webView != null) _webView.Focus();
-            return;
-        }
-        if (action == "discard" || action == "force")
-        {
-            _exitApproved = true;
-            _forceClose = true;
-            Close();
-        }
     }
 
     // Fallback styled custom WinForms window ONLY for hung-webview case: still white/rounded-feel matching palette (no blue warning icon, clear labels)

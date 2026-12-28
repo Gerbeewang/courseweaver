@@ -24,12 +24,12 @@ const { spawn } = require('child_process');
 const TOOLS = [
   {
     name: 'list_windows',
-    description: '【多窗口管理】列出当前电脑上所有正在打开的课件工作台窗口（窗口编号、windowId、打开的文件名/标题、页数、当前页、未保存状态、MCP 端口）。当用户开了多个窗口或你想确认要改哪个工程时，先调用本工具查看。',
+    description: '【多窗口/多标签管理】列出当前所有正在打开的课件工作台目标（每个独立窗口、同一窗口里的每个标签页都会单独列出，包含窗口编号 winNum、标签序号 tabIndex、tabLabel、windowId、打开的文件名/标题、页数、当前页、未保存状态、MCP 端口）。当用户开了多个标签或窗口、或你想确认要改哪一份课件时，先调用本工具查看。',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   },
   {
     name: 'set_target_window',
-    description: '【指定目标窗口】绑定接下来所有操作要修改的那个窗口。参数可传 windowId（如 "w1-a1b2"，来自 list_windows）或 port（该窗口的 MCP 端口号）。一旦绑定，后续所有读写操作只会发往这一个窗口；若该窗口被关闭，会报错停下而绝不会改到其他窗口上。多窗口同时存在时必须先绑定目标窗口再执行其他工具。',
+    description: '【指定目标窗口/标签】绑定接下来所有操作要修改的那个具体目标（精确到标签页）。参数可传 windowId（即 tabId，来自 list_windows）或 port（该标签的 MCP 端口号）。一旦绑定，后续所有读写操作只会发往这一个标签——哪怕它在后台标签里被切走也不会改到同窗口的其他标签；若该标签被关闭，会报错停下而绝不会改到其他标签上。同时打开多个标签/窗口且未绑定时必须先绑定再执行其他工具。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -154,8 +154,8 @@ const TOOLS = [
   },
   {
     name: 'open_new_workbench_window',
-    description: '新开一个独立的工作台窗口（不影响当前已打开的窗口）。可用于让智能体在另一个窗口里从零搭建一份新的课件，或打开磁盘上指定的 HTML 文件路径。',
-    inputSchema: { type: 'object', properties: { filePath: { type: 'string', description: '可选：要在新窗口中打开的本地 .html 文件完整路径；不传则新窗口打开空白起始页' } }, additionalProperties: false },
+    description: '新开一个工作标签或独立窗口。默认新开独立窗口（不影响当前窗口）；传 asTab:true 则在当前窗口里新增一个标签页。支持传 filePath 打开磁盘 HTML 文件，或 html 直接载入 HTML 代码。',
+    inputSchema: { type: 'object', properties: { filePath: { type: 'string', description: '可选：要打开的本地 .html 文件完整路径' }, asTab: { type: 'boolean', description: 'true=在当前窗口新建标签页；false（默认）=打开独立新窗口' }, html: { type: 'string', description: '可选：直接载入的 HTML 源码字符串' } }, additionalProperties: false },
   },
   {
     name: 'open_preview',
@@ -353,6 +353,12 @@ async function discoverLiveWindows() {
     } catch (_) {}
     wins.push({
       windowId: wid,
+      tabId: info.tabId || h.tabId || wid,
+      winNum: info.winNum || h.winNum || null,
+      tabIndex: info.tabIndex || null,
+      tabCount: info.tabCount || null,
+      isActiveTab: h.isActiveTab !== undefined ? h.isActiveTab : (info.isActiveTab !== undefined ? info.isActiveTab : null),
+      tabLabel: info.tabLabel || (info.winNum ? ('窗口 ' + info.winNum + (info.tabIndex ? ('·标签 ' + info.tabIndex) : '')) : (info.shortTag || '')),
       port: info.port,
       pid: info.pid || h.pid || null,
       title: (info.title || h.title || '').replace(/ \[窗口 [^\]]*\]$/, ''),
@@ -394,7 +400,7 @@ async function resolveBridgeTarget(tool, args) {
     }
     return {
       ok: false, targetWindowClosed: true, windowId: boundTargetWindow.windowId,
-      error: '你指定的目标窗口（' + boundTargetWindow.windowId + '）已被关闭或不存在。为防止误改其他窗口，已停止所有操作且没有触碰其它窗口！如需继续，请调用 list_windows 查看剩余窗口并重新 set_target_window。',
+      error: '你指定的目标标签页/窗口（' + boundTargetWindow.windowId + '）已被关闭或不存在。为防止误改其他标签或窗口，已停止所有操作且没有触碰其它标签！如需继续，请调用 list_windows 查看剩余目标并重新 set_target_window。',
     };
   }
 
@@ -407,8 +413,8 @@ async function resolveBridgeTarget(tool, args) {
     // STRICT SAFETY: refuse to execute on an arbitrary window when multiple windows exist!
     return {
       ok: false, needTargetWindow: true, windowCount: wins.length,
-      windows: wins.map((w) => ({ windowId: w.windowId, fileName: w.fileName, pageCount: w.pageCount, title: w.title })),
-      error: '检测到当前同时打开了 ' + wins.length + ' 个课件工作台窗口。为避免改错工程，我不会自动猜测窗口：请先调用 list_windows 查看详情，向用户确认（或根据用户指定的文件名匹配 windowId）后调用 set_target_window 绑定目标窗口，再执行其他修改。',
+      windows: wins.map((w) => ({ windowId: w.windowId, tabLabel: w.tabLabel, winNum: w.winNum, tabIndex: w.tabIndex, fileName: w.fileName, pageCount: w.pageCount, title: w.title })),
+      error: '检测到当前同时打开了 ' + wins.length + ' 个可编辑目标（多个窗口或同窗口多个标签）。为避免改错工程，我不会自动猜测目标：请先调用 list_windows 查看详情，向用户确认（或根据用户指定的文件名/windowId 匹配）后调用 set_target_window 绑定目标，再执行其他修改。',
     };
   }
   // Only ONE window open -> convenient zero-friction direct connection (auto-bind for consistency)
@@ -850,8 +856,8 @@ async function handleToolCall(name, args) {
       currentBoundWindowId: boundTargetWindow ? boundTargetWindow.windowId : null,
       windows: wins,
       hint: wins.length > 1
-        ? '当前有多个窗口。请向用户确认要改哪一个（或根据用户提到的文件名匹配），调用 set_target_window(windowId=...) 绑定后再执行修改操作。'
-        : (wins.length === 1 ? '当前只有 1 个窗口，可直接调用其他工具（会自动连接该唯一窗口）。' : '当前没有打开的窗口。'),
+        ? '当前有多个可编辑目标（独立窗口或同窗口的不同标签页）。请向用户确认要改哪一个（或根据用户提到的文件名/窗口编号匹配 tabLabel），调用 set_target_window(windowId=...) 绑定后再执行修改操作。'
+        : (wins.length === 1 ? '当前只有 1 个目标标签，可直接调用其他工具（会自动连接该唯一标签）。' : '当前没有打开的窗口。'),
     };
   }
 

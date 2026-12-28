@@ -371,7 +371,12 @@ addPage=function(copy=false,anchor=here,opts){
 (()=>{
  let __exitBusy=false;
  function postExit(action){
-  try{if(nativeHost&&nativeHost.available)window.chrome.webview.postMessage({type:'exitDecisionReq',action});}catch(_){}
+  try{
+   const ov=document.getElementById('cwExitOverlay');
+   const scope=(ov&&ov.dataset.exitScope)||window.__cwExitPromptScope||'';
+   window.__cwExitPromptScope='';
+   if(nativeHost&&nativeHost.available)window.chrome.webview.postMessage({type:'exitDecisionReq',action,scope});
+  }catch(_){}
  }
  function removeExitDialog(){
   const el=document.getElementById('cwExitOverlay');
@@ -487,6 +492,17 @@ addPage=function(copy=false,anchor=here,opts){
     '</div>',
    '</div>'
   ].join('');
+
+  const exitScope=window.__cwExitPromptScope||'';
+  window.__cwExitPromptScope='';
+  dlg.dataset.exitScope=exitScope;
+  if(exitScope==='tab'){
+   const ht=dlg.querySelector('#cwExitTitle');if(ht)ht.textContent='关闭标签前保存修改？';
+   const hi=dlg.querySelector('.cwExHint');if(hi)hi.textContent='保存后可随时重新打开该文件继续编辑；选择「不保存退出」将仅关闭此标签，不影响其他标签。';
+   const sb=dlg.querySelector('#cwExitSaveBtn .cwExBtnTxt');if(sb)sb.textContent='保存并关闭标签';
+  }else{
+   const hi=dlg.querySelector('.cwExHint');if(hi)hi.textContent='保存此标签的修改后将继续检查其他标签；选择「保存并退出」按原样保存 HTML 网页（含批注数据）。';
+  }
 
   dlg.querySelector('#cwExFileName').textContent=fname;
   const destEl=dlg.querySelector('#cwExFileDest');

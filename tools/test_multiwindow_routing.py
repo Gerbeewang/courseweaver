@@ -119,17 +119,17 @@ try:
     tagA = evA("(document.getElementById('cwWinBadge')||{}).textContent||''")
     check("窗口 A 正常打开 project_A.html 并拥有独立窗口标识（窗口编号徽标可见）", bool(tagA) and "窗口" in tagA, {"id": titleA, "badge": tagA})
 
-    # 2. Verify single-instance Mutex no longer blocks spawning B directly from EXE launch WITHOUT CW_ALLOW_MULTI_INSTANCE:
+    # 2. Verify explicit --new-window spawns an independent OS window without requiring CW_ALLOW_MULTI_INSTANCE:
     eB = env.copy()
-    eB.pop("CW_ALLOW_MULTI_INSTANCE", None)  # Real user double-click semantics!
+    eB.pop("CW_ALLOW_MULTI_INSTANCE", None)  # Verify --new-window alone is sufficient (no merge into A)
     profB = tempfile.mkdtemp(prefix="cw_mw_prof_B_")
     eB["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = f"--remote-debugging-port=19981 --user-data-dir={profB} --disable-background-timer-throttling"
-    pB = subprocess.Popen([EXE, files["B"][0]], env=eB)
+    pB = subprocess.Popen([EXE, "--new-window", files["B"][0]], env=eB)
     procs["B"] = (pB, profB)
     time.sleep(5.0)
     # Check B is still running (did not exit via mutex)
     b_alive = pB.poll() is None
-    check("不设置任何环境变量时直接再开 EXE：第二个窗口 B 正常启动且不被单实例锁退出", b_alive, pB.poll())
+    check("传 --new-window 且不设置多实例环境变量时：独立窗口 B 正常启动不被合并或退出", b_alive, pB.poll())
 
     wsB = websocket.create_connection([t for t in json.loads(urllib.request.urlopen("http://127.0.0.1:19981/json").read().decode()) if t.get("type") == "page" and "app.html" in t.get("url", "")][0]["webSocketDebuggerUrl"], timeout=30, suppress_origin=True)
     seqB = [0]
@@ -148,7 +148,7 @@ try:
     # Click menu item via JS (triggers C# openNewWindowReq spawning C process)
     evA("document.getElementById('btnNewWindow').click()")
     time.sleep(0.3)
-    evA("document.getElementById('cwMwBlankBtn') && document.getElementById('cwMwBlankBtn').click()")
+    evA("(document.getElementById('cwMwWinBtn')||document.getElementById('cwMwBlankBtn')) && (document.getElementById('cwMwWinBtn')||document.getElementById('cwMwBlankBtn')).click()")
     time.sleep(5.5)
 
     # Find C window via ports registry (3rd PID)

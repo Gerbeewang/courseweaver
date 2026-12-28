@@ -9,6 +9,7 @@ ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
 prof = tempfile.mkdtemp(prefix="cw_mo_prof_")
 port = "19786"
 env = os.environ.copy()
+env["CW_ALLOW_MULTI_INSTANCE"] = "1"
 env["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = f"--remote-debugging-port={port} --user-data-dir={prof} --disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows"
 p = subprocess.Popen([EXE], env=env)
 passed, failed = [], []

@@ -41,3 +41,5 @@ release/*.bak
 
 release/mcp/ports/
 mcp/ports/
+
+**/winnum_locks/

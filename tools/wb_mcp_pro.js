@@ -527,7 +527,11 @@ window.__mcpProExec=async function(tool,args){
   return await hostReq('activateWindowReq',{},5000) || {ok:true};
  }
  if(tool==='open_new_workbench_window'){
-  // Ask C# to spawn a brand-new independent workbench window (optionally opening a specified HTML file path)
+  if(args.asTab){
+   const rT=await hostReq('openInNewTabReq',{filePath:String(args.filePath||''),content:args.html||null},20000);
+   return (rT&&rT.ok)?{ok:true,tabId:rT.tabId,message:'已在当前窗口新增标签页并打开（原标签保持不变）'}:{ok:false,error:(rT&&rT.error)||'无法新建标签'};
+  }
+  // Default: spawn a brand-new independent workbench window
   const r=await hostReq('openNewWindowReq',{filePath:String(args.filePath||'')},10000);
   return (r&&r.ok)?{ok:true,message:'已打开新的独立工作台窗口（原窗口保持不变）'}:{ok:false,error:(r&&r.error)||'无法打开新窗口'};
  }
