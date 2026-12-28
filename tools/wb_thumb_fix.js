@@ -208,13 +208,12 @@
    }
   }catch(_){}
  }
- setInterval(ensureMainPreviewFix,1500);
  if(typeof render==='function'&&!window.__thumbRenderHooked){
   window.__thumbRenderHooked=true;
   const origRender=render;
   render=function(){
    const r=origRender.apply(this,arguments);
-   setTimeout(ensureMainPreviewFix,30);
+   ensureMainPreviewFix();
    return r;
   };
  }

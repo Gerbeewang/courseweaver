@@ -124,7 +124,7 @@ function restoreSnapshot(snap){
   return;
  }
  const keepPath=knownSavePath;
- loadHtmlCore(snap.html,snap.filename,false,false,{selector:snap.rule||'auto',size:snap.size||'auto',_allowDynamicPrompt:false,noAutoRender:true});
+ loadHtmlCore(snap.html,snap.filename,false,false,{selector:snap.rule||'auto',size:snap.size||'auto',_allowDynamicPrompt:false,noAutoRender:true,deferRender:true});
  document.body.classList.remove('home');
  filename=snap.filename||filename;
  $('filename').textContent=filename;$('filename').title=filename;document.title=filename+' · 课件工作台';
@@ -133,7 +133,7 @@ function restoreSnapshot(snap){
  const idx=Math.min(Math.max(0,snap.here||0),roots.length-1);
  here=roots[idx]||model.body;selected=null;
  $('size').value=['auto','wide','desktop','phone'].includes(snap.size)?snap.size:'auto';
- inspectDocument();resize();resetList();render();drawList(true);render();
+ inspectDocument();resize();resetList();render();drawList(true);
  $('runDynamic').hidden=!hasDynamicScripts(model);
  if(snap.savedVer!==undefined)savedVer=snap.savedVer;
  update();
@@ -187,6 +187,7 @@ function travelCustom(step,undo){
  if(!undo&&step.savedVerAfter!==undefined)savedVer=step.savedVerAfter;
  if(target&&target.knownPath!==undefined)knownSavePath=target.knownPath;
 }
+
 
 async function saveDocument(asCopy=false){
  if(!model){note('请先打开或新建一个网页');return false}

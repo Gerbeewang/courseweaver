@@ -333,6 +333,7 @@
    '.wbTabs button.active{background:#fff;color:#096859;font-weight:650;box-shadow:0 1px 3px #0b33260d}',
    '.wbTabs button .cnt{background:#f5a623;color:#fff;border-radius:9px;font-size:10px;padding:0 5px;margin-left:4px;line-height:15px;display:inline-block}',
    '#wbNotesPanel{display:none;padding:12px 14px 20px}',
+   '.wbFoldBox>summary::-webkit-details-marker{display:none}', '.wbFoldBox>summary{cursor:pointer;user-select:none}',
    'body.wbNotesMode #panel{display:none}',
    'body.wbNotesMode #wbNotesPanel{display:block}',
    '.wbCardBox{border:1px solid #dce8e2;border-radius:10px;padding:12px;margin-bottom:12px;background:#fbfdfc}',
@@ -470,55 +471,18 @@
   const box=$('wbNotesPanel');if(!box||!model)return;
   box.replaceChildren();
 
-  // Global AI prompt tools card
-
-  // MCP compact card: status pill + single 「怎么接入?」 button (no paragraphs)
-  const mcpCard=element('div','','wbCardBox');
-  mcpCard.style.cssText='border-color:#cde7dc;background:#f6fbf9;padding:10px 12px';
-  const mcpTop=element('div','');mcpTop.style.cssText='display:flex;align-items:center;justify-content:space-between;margin-bottom:7px';
-  {const _h=element('h3','');_h.innerHTML='<svg class="wbH3Icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="#096859" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:4px;display:inline-block"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></svg>'+'<span>本地智能体直连</span>';_h.style.margin='0';_h.style.display='flex';_h.style.alignItems='center';mcpTop.appendChild(_h);}
-  const bHow=button('怎么接入？',openMcpGuideDialog,'');
-  bHow.type='button';bHow.style.cssText='font-size:11px;padding:0 8px;height:24px;min-height:24px;border-radius:5px';
-  mcpTop.appendChild(bHow);
-  mcpCard.appendChild(mcpTop);
-  const pillLine=element('div','<span></span>');pillLine.id='wbMcpStatusText';pillLine.className='pillOk';
-  pillLine.textContent='MCP 本地桥已开启 · 可直接接管';
-  mcpCard.appendChild(pillLine);
-  box.appendChild(mcpCard);
-  if(window.__updateMcpBadge)setTimeout(window.__updateMcpBadge,50);
-
-  // Online AI visual 4-step flow
-  const topCard=element('div','','wbCardBox');
-  topCard.style.background='linear-gradient(180deg,#f3faf6,#ffffff)';
-  {const _h=element('h3','');_h.innerHTML='<svg class="wbH3Icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="#096859" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:4px;display:inline-block"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9z"/></svg>'+'<span>在线 AI 循环修改</span>';topCard.appendChild(_h);}
-  const flow=element('div','','stepFlow');
-  [['1','写批注'],['2','导出批注版'],['3','AI改存回'],['4','对比采纳']].forEach(([n,t])=>{
-   const it=element('div','','stepItem');
-   it.append(element('span',n,'num'),element('span',t,'stTxt'));
-   flow.appendChild(it);
-  });
-  topCard.appendChild(flow);
-
+  // 1) Quick action bar pinned at top: most-used export / import buttons reachable immediately
+  const quickBar=element('div','','wbCardBox');
+  quickBar.style.cssText='padding:8px 10px;margin-bottom:10px;background:#f3faf6;border-color:#bfe4d5';
   const r1=element('div','','wbSmallRow');
   const bExp=button('导出批注版给AI',()=>{if(window.__loopApi)window.__loopApi.exportForAi()});
   bExp.className='main';bExp.style.cssText='background:#096859!important;color:#fff!important;border-color:#096859!important;font-weight:650;font-size:12px;white-space:nowrap;padding:0 10px;flex:1.3';
   const bImp=button('导入修改稿',()=>{if(window.__loopApi)window.__loopApi.importAiResultManual()});
   bImp.style.cssText='background:#eef7f3;color:#096859;border-color:#b7dfd0;font-weight:600;font-size:12px';
-  r1.append(bExp,bImp);
-  topCard.appendChild(r1);
-  box.appendChild(topCard);
+  r1.append(bExp,bImp);quickBar.appendChild(r1);
+  box.appendChild(quickBar);
 
-  // Overall instruction input
-  const gCard=element('div','','wbCardBox');
-  gCard.appendChild(element('h3','整体修改要求（可选）'));
-  const gTa=element('textarea');gTa.id='wbDocInstruction';gTa.placeholder='例如：整体保持浅色商务风，所有新生成的页面沿用原课件的字体与主色…';
-  gTa.value=docInstruction;gTa.rows=3;
-  gTa.style.cssText='min-height:92px;background:#fff;font-size:13px;resize:vertical;line-height:1.6';
-  gTa.oninput=()=>{docInstruction=gTa.value;debouncedAnnoSnapshot()};
-  gCard.appendChild(gTa);
-  box.appendChild(gCard);
-
-  // Current page annotation card
+  // 2) Current page annotation card FIRST on first screen
   const node=here;
   const idx=roots.indexOf(node)+1;
   const card=element('div','','wbCardBox');
@@ -542,7 +506,6 @@
   });
   card.appendChild(seg);
 
-  // Existing notes list
   if(ent.notes.length){
    ent.notes.forEach(n=>{
     const row=element('div','','wbNoteItem'+(n.done?' done':''));
@@ -556,11 +519,10 @@
     card.appendChild(row);
    });
   }else{
-   const emptyHint=element('p',ent.intent==='generate'?'✏️ 写下这页要放什么、什么风格':'还没写批注，直接在下方输入吧','wbHint');
+   const emptyHint=element('p',ent.intent==='generate'?'写下这页要放什么、什么风格':'还没写批注，直接在下方输入吧','wbHint');
    card.appendChild(emptyHint);
   }
 
-  // Add note input area
   card.appendChild(element('label','添加一条批注 / 生成要求'));
   const mainTa=element('textarea');mainTa.id='wbNoteMainInput';
   mainTa.placeholder=ent.intent==='generate'
@@ -584,9 +546,11 @@
   const pTip=element('p','橙色数字 = 批注条数 · 页面调序批注跟着走','wbHint');
   card.appendChild(pTip);
   box.appendChild(card);
+
+  // 3) Point/region markup notes list (only rendered once)
   if(window.__markupRenderSection)try{window.__markupRenderSection()}catch(e){}
 
-  // Quick jump to pages with notes
+  // 4) Quick jump to pages with notes (if any)
   const listPagesWithNotes=[];
   roots.forEach((n,i)=>{
    const en=pageNotes.get(n.getAttribute('data-wb-uid'));
@@ -596,7 +560,7 @@
    const jCard=element('div','','wbCardBox');
    jCard.appendChild(element('h3','全部批注页快速跳转'));
    listPagesWithNotes.forEach(([i,n,en])=>{
-    const b=button(`第 ${i+1} 页 · ${({modify:'修改',redesign:'重做',generate:'生成'}[en.intent]||'批注')} (${en.notes.filter(x=>!x.done).length} 条)`,()=>{
+    const b=button('第 '+(i+1)+' 页 · '+({modify:'修改',redesign:'重做',generate:'生成'}[en.intent]||'批注')+' ('+en.notes.filter(x=>!x.done).length+' 条)',()=>{
      if(here!==n)navigate(n);
      switchTab('notes');
     });
@@ -605,7 +569,54 @@
    });
    box.appendChild(jCard);
   }
-  if(window.__markupRenderSection)window.__markupRenderSection();
+
+  // 5) Secondary settings folded into clean collapsible cards below (zero functionality lost)
+  const gDet=document.createElement('details');gDet.className='wbCardBox wbFoldBox';gDet.style.cssText='padding:10px 12px';
+  const gSum=document.createElement('summary');gSum.textContent='整体修改要求（应用到整份课件）';
+  gSum.style.cssText='cursor:pointer;font-size:12.5px;font-weight:600;color:#275148;list-style:none;display:flex;align-items:center;justify-content:space-between';
+  const gArrow=element('span','▾');gArrow.style.cssText='color:#6a8d81;font-size:11px';gSum.appendChild(gArrow);
+  gDet.addEventListener('toggle',()=>{gArrow.textContent=gDet.open?'▴':'▾'});
+  gDet.appendChild(gSum);
+  const gCard=element('div','');gCard.style.cssText='margin-top:8px';
+  const gTa=element('textarea');gTa.id='wbDocInstruction';gTa.placeholder='例如：整体保持浅色商务风，所有新生成的页面沿用原课件的字体与主色…';
+  gTa.value=docInstruction;gTa.rows=3;
+  gTa.style.cssText='width:100%;min-height:92px;background:#fff;font-size:13px;resize:vertical;line-height:1.6';
+  gTa.oninput=()=>{docInstruction=gTa.value;debouncedAnnoSnapshot()};
+  gCard.appendChild(gTa);gDet.appendChild(gCard);box.appendChild(gDet);
+
+  const aiDet=document.createElement('details');aiDet.className='wbCardBox wbFoldBox';aiDet.style.cssText='padding:10px 12px';
+  const aiSum=document.createElement('summary');aiSum.textContent='AI 协作流程与本地 MCP 接入';
+  aiSum.style.cssText='cursor:pointer;font-size:12.5px;font-weight:600;color:#275148;list-style:none;display:flex;align-items:center;justify-content:space-between';
+  const aiArrow=element('span','▾');aiArrow.style.cssText='color:#6a8d81;font-size:11px';aiSum.appendChild(aiArrow);
+  aiDet.addEventListener('toggle',()=>{aiArrow.textContent=aiDet.open?'▴':'▾'});
+  aiDet.appendChild(aiSum);
+  const aiWrap=element('div','');aiWrap.style.cssText='margin-top:8px;display:flex;flex-direction:column;gap:10px';
+
+  // MCP compact card
+  const mcpCard=element('div','','wbCardBox');
+  mcpCard.style.cssText='border-color:#cde7dc;background:#f6fbf9;padding:10px 12px;margin:0';
+  const mcpTop=element('div','');mcpTop.style.cssText='display:flex;align-items:center;justify-content:space-between;margin-bottom:7px';
+  {const _h=element('h3','');_h.innerHTML='<svg class="wbH3Icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="#096859" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:4px;display:inline-block"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></svg><span>本地智能体直连</span>';_h.style.margin='0';mcpTop.appendChild(_h)}
+  const bHow=button('怎么接入？',openMcpGuideDialog,'');
+  bHow.type='button';bHow.style.cssText='font-size:11px;padding:0 8px;height:24px;min-height:24px;border-radius:5px';
+  mcpTop.appendChild(bHow);mcpCard.appendChild(mcpTop);
+  const pillLine=element('div','');pillLine.id='wbMcpStatusText';pillLine.className='pillOk';
+  pillLine.textContent='MCP 本地桥已开启 · 可直接接管';
+  mcpCard.appendChild(pillLine);aiWrap.appendChild(mcpCard);
+
+  // Online AI loop flow cards
+  const topCard=element('div','','wbCardBox');
+  topCard.style.cssText='background:linear-gradient(180deg,#f3faf6,#ffffff);margin:0';
+  {const _h=element('h3','');_h.innerHTML='<svg class="wbH3Icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="#096859" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:4px;display:inline-block"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9z"/></svg><span>在线 AI 循环修改</span>';topCard.appendChild(_h)}
+  const flow=element('div','','stepFlow');
+  [['1','写批注'],['2','导出批注版'],['3','AI改存回'],['4','对比采纳']].forEach(([n,t])=>{
+   const it=element('div','','stepItem');
+   it.append(element('span',n,'num'),element('span',t,'stTxt'));
+   flow.appendChild(it);
+  });
+  topCard.appendChild(flow);aiWrap.appendChild(topCard);
+
+  aiDet.appendChild(aiWrap);box.appendChild(aiDet);
  }
 
  function addNoteFromMain(ta,ent){

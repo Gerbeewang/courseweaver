@@ -393,6 +393,9 @@
  }
 
  function fixMirrorCanvas(){
+  runMirrorFix();
+ }
+ function runMirrorFix(){
   try{
    const scr=document.getElementById('screen');
    const doc=scr&&scr.contentDocument;
@@ -401,51 +404,29 @@
    try{canvas=(previewPeers&&previewPeers.get)?previewPeers.get(here):null}catch(_){}
    if(!canvas||!canvas.isConnected)return;
 
-   // Force active page root visible (CSS classes like .chapter{display:none} won't hide it now)
-   canvas.style.setProperty('display',canvas.tagName==='SPAN'?'inline-block':'block','important');
-   canvas.style.setProperty('visibility','visible','important');
-   canvas.style.setProperty('opacity','1','important');
-   // If page body collapsed to ~0 height (e.g. all children position:absolute), give mirror body a sensible min-height for proper layout
-   try{
-    if(doc.body.offsetHeight<100 && canvas.offsetHeight>0){doc.body.style.setProperty('min-height',canvas.offsetHeight+'px','important')}
-   }catch(_){}
+   const cssText='.reveal,.rv,.fragment{opacity:1!important;visibility:visible!important;transform:none!important} aside.notes,.speaker-notes{display:none!important}';
+   let stEl=doc.getElementById('__cwMirrorVisCss');
+   if(!stEl){stEl=doc.createElement('style');stEl.id='__cwMirrorVisCss';(doc.head||doc.documentElement).appendChild(stEl);stEl.textContent=cssText}
+   else if(stEl.textContent!==cssText){stEl.textContent=cssText}
 
-   if(isOffscreenByCarouselTransform(canvas,here)){
-    canvas.style.setProperty('transform','none','important');
-   }
-   // If parent track/wrapper has transform/position placing current page outside mirror viewport, normalize wrapper (mirror-only, never mutates model)
-   try{
-    const scrR=document.getElementById('screen').getBoundingClientRect();
-    const sx=scrR.width/Math.max(1,doc.documentElement.clientWidth);
-    const screenLeftOfCanvas=(r)=>(r.left)*sx + scrR.left;
-    let pEl=canvas.parentElement, hop=0;
-    while(pEl && pEl!==doc.body && pEl!==doc.documentElement && hop++<6){
-     const pcs=doc.defaultView.getComputedStyle(pEl);
-     if(pcs.transform && pcs.transform!=='none'){
-      const cr=canvas.getBoundingClientRect();
-      // Check if canvas is offscreen relative to iframe viewport
-      const vw=doc.documentElement.clientWidth||scrR.width;
-      const vh=doc.documentElement.clientHeight||scrR.height;
-      if(cr.left< -cr.width*0.4 || cr.left>vw*0.85 || cr.top>vh*0.85 || cr.top < -cr.height*0.5){
-       pEl.style.setProperty('transform','none','important');
-       if(pcs.position==='fixed')pEl.style.setProperty('position','relative','important');
-      }
-     }
-     pEl=pEl.parentElement;
-    }
-   }catch(_){}
+   const disp=canvas.tagName==='SPAN'?'inline-block':'block';
+   if(canvas.style.getPropertyValue('display')!==disp)canvas.style.setProperty('display',disp,'important');
+   if(canvas.style.getPropertyValue('visibility')!=='visible')canvas.style.setProperty('visibility','visible','important');
+   if(canvas.style.getPropertyValue('opacity')!=='1')canvas.style.setProperty('opacity','1','important');
 
-   // Reveal common entrance-animation classes inside canvas (not mutating model!)
+   // Batch layout reads once, then writes (no interleaved style recalc loops)
+   const writes=[];
    try{
-    canvas.querySelectorAll('.reveal,.rv,.fragment').forEach(el=>{
-     el.style.setProperty('opacity','1','important');
-     el.style.setProperty('visibility','visible','important');
-    });
-    canvas.querySelectorAll('aside.notes,.speaker-notes').forEach(n=>{n.style.setProperty('display','none','important')});
+    if(doc.body.offsetHeight<100&&canvas.offsetHeight>0)writes.push(()=>doc.body.style.setProperty('min-height',canvas.offsetHeight+'px','important'));
+    const cr=canvas.getBoundingClientRect();
+    const pr=canvas.parentElement?canvas.parentElement.getBoundingClientRect():null;
+    if(pr&&pr.width&&(cr.right<pr.left-10||cr.left>pr.right+10))writes.push(()=>canvas.style.setProperty('transform','none','important'));
    }catch(_){}
+   for(const w of writes){try{w()}catch(_){}}
 
-   // Resolve external/local images and CSS background-images in mirror so they display (data URI cached)
-   resolveAssetsInDocAsync(doc, canvas);
+   // Assets resolve only after browser paint via timeout (not competing with switch frame)
+   clearTimeout(window.__cwAssetResolveTimer);
+   window.__cwAssetResolveTimer=setTimeout(()=>{try{if(canvas.isConnected)resolveAssetsInDocAsync(doc,canvas)}catch(_){}},120);
   }catch(e){}
  }
 
@@ -553,9 +534,6 @@
   try{
    ensureUniquePageUids();
    fixMirrorCanvas();
-   // Second pass after styles/fonts settle
-   clearTimeout(window.__cwFixMirrorTimer);
-   window.__cwFixMirrorTimer=setTimeout(fixMirrorCanvas,160);
   }catch(_){}
   return r;
  };
@@ -693,14 +671,17 @@
 
  // Hook __annoOnLoad? Better: poll check after load finishes (1.2s after model changes)
  let lastModelForDyn=null;
- setInterval(()=>{
-  try{
-   if(typeof model!=='undefined'&&model&&model!==lastModelForDyn){
-    lastModelForDyn=model;
-    setTimeout(maybeAutoRenderDynamicDoc,1200);
-   }
-  }catch(_){}
- },500);
+ // Event-driven trigger on load completion (wrapped loadHtmlInternal runs once per load, no 500ms polling)
+ if(typeof loadHtmlInternal==='function'&&!window.__dynRenderEvtHooked){
+  window.__dynRenderEvtHooked=true;
+  const __origLHI=loadHtmlInternal;
+  loadHtmlInternal=function(raw,name,isSample,settings){
+   lastModelForDyn=null;
+   const r=__origLHI.apply(this,arguments);
+   setTimeout(()=>{if(!window.__cwUndoInProgress)maybeAutoRenderDynamicDoc()},1000);
+   return r;
+  };
+ }
 
  // Hook loadHtmlCore to also track filePath on native open (for relative image resolution)
  if(typeof window.__desktopOpenContent==='function'&&!window.__stabOpenWrapped){
@@ -738,44 +719,61 @@
  // =====================================================================
  function mountPaginationSwitcher(){
   const kindEl=document.getElementById('kind');
-  if(!kindEl||document.getElementById('cwRuleSelect'))return;
+  if(!kindEl||document.getElementById('cwRuleSelect')||document.getElementById('cwRuleCompact'))return;
   if(typeof model==='undefined'||!model)return;
+  kindEl.style.display='none';
+
+  // Compact line: shows page count + rule summary; clicking expands selector; selecting or clicking outside collapses back
+  const compactBtn=document.createElement('button');
+  compactBtn.type='button';compactBtn.id='cwRuleCompact';
+  compactBtn.title='分页方式：系统已自动识别。觉得页数不对时点击这里调整（可 Ctrl+Z 撤销）';
+  compactBtn.style.cssText='display:flex;align-items:center;justify-content:space-between;width:100%;font-size:11.5px;padding:4px 8px;border-radius:6px;border:1px solid transparent;background:transparent;color:#59776e;cursor:pointer;margin-top:4px;text-align:left';
+  const syncText=()=>{
+   const n=(typeof roots!=='undefined'&&roots)?roots.length:0;
+   const rVal=(typeof rule!=='undefined')?rule:'auto';
+   compactBtn.innerHTML='<span>共 <b style="font-weight:600;color:#2d5e50">'+n+'</b> 页 · '+(rVal==='auto'?'自动分页':(rVal==='body'?'整份1页':'已指定规则'))+'</span><span style="font-size:10px;color:#7b968d;margin-left:4px">修改 ▾</span>';
+  };
+  syncText();
+
   const sel=document.createElement('select');
   sel.id='cwRuleSelect';
-  sel.title='当前识别出的分页方式 · 如果页数不对，点这里直接换一种分页方式（可 Ctrl+Z 撤销）';
-  sel.style.cssText='width:100%;max-width:100%;font-size:11.5px;padding:4px 6px;border-radius:6px;border:1px solid #d5e5de;background:#f7fbf9;color:#275148;cursor:pointer;margin-top:4px';
+  sel.style.cssText='display:none;width:100%;font-size:11.5px;padding:4px 6px;border-radius:6px;border:1px solid #c9e2d6;background:#fff;color:#275148;margin-top:4px';
   const opts=[
-   ['auto','分页：自动识别（推荐）'],
-   ['body','分页：整份文档作为 1 页'],
-   ['section','分页：按 section 标签分页'],
-   ['.slide','分页：按 .slide 类分页'],
-   ['.page','分页：按 .page 类分页'],
-   ['[data-slide]','分页：按 data-slide 属性'],
-   ['article','分页：按 article 标签分页']
+   ['auto','自动识别（推荐）'],
+   ['body','整份文档作为 1 页'],
+   ['section','按 section 标签分页'],
+   ['.slide','按 .slide 类分页'],
+   ['.page','按 .page 类分页'],
+   ['[data-slide]','按 data-slide 属性'],
+   ['article','按 article 标签分页']
   ];
   opts.forEach(([v,t])=>{const o=document.createElement('option');o.value=v;o.textContent=t;sel.appendChild(o)});
-  // Add current custom rule option if rule not in presets
-  if(typeof rule!=='undefined'&&rule&&!opts.some(o=>o[0]===rule)){
-   const o=document.createElement('option');o.value=rule;o.textContent='当前识别：'+String(rule).slice(0,24);o.selected=true;sel.appendChild(o);
-  }else if(typeof rule!=='undefined'){
-   sel.value=rule||'auto';
+  sel.value=(typeof rule!=='undefined')?(rule||'auto'):'auto';
+  if(!Array.from(sel.options).some(o=>o.value===sel.value)){
+   const cur=(typeof rule!=='undefined')?rule:'auto';
+   const o=document.createElement('option');o.value=cur;o.textContent='当前识别：'+String(cur).slice(0,20);sel.appendChild(o);sel.value=cur;
   }
+
+  const collapse=()=>{sel.style.display='none';compactBtn.style.display='flex';syncText()};
+  compactBtn.onclick=e=>{
+   e.stopPropagation();
+   const openNow=sel.style.display!=='none';
+   if(openNow){collapse()}
+   else{compactBtn.style.display='none';sel.style.display='block';try{sel.focus()}catch(_){}}
+  };
   sel.onchange=e=>{
    e.stopPropagation();
    const next=sel.value;
-   try{
-    const out=detect(model,next==='auto'?'auto':next);
-    if(out&&out.list&&out.list.length){
-     const snapBefore=snapshotDoc();snapBefore.verBefore=verNow;snapBefore.savedVer=savedVer;
-     setupPages(out,next==='auto'?'auto':next);
-     try{pushBigSnapshot(snapBefore,'切换分页方式')}catch(_){}
-     setTimeout(()=>{try{fixMirrorCanvas()}catch(_){}},100);
-     note('已切换分页方式，当前共 '+roots.length+' 页（按 Ctrl+Z 可撤销）');
-    }
-   }catch(err){note('切换分页失败：'+(err.message||err))}
+   collapse();
+   try{applyPaginationRuleChange(next)}catch(err){note('切换分页失败：'+(err.message||err))}
   };
-  kindEl.style.display='none';
-  kindEl.parentNode.insertBefore(sel,kindEl.nextSibling);
+  sel.addEventListener('blur',()=>setTimeout(collapse,120));
+  document.addEventListener('click',e=>{
+   if(sel.style.display==='block'&&!sel.contains(e.target)&&!compactBtn.contains(e.target))collapse();
+  },false);
+
+  kindEl.parentNode.insertBefore(compactBtn,kindEl.nextSibling);
+  kindEl.parentNode.insertBefore(sel,compactBtn.nextSibling);
  }
  const origSetupPagesForUi=setupPages;
  setupPages=function(out,newRule){
@@ -795,6 +793,38 @@
   return r;
  };
  setInterval(mountPaginationSwitcher,1500);
+
+ // Clean, lightweight pagination dialog (replaces legacy pagination() with CSS-selector jargon; zero HTML snapshot overhead)
+ pagination=function(){
+  if(typeof model==='undefined'||!model){note('请先打开课件');return}
+  if(here===model.body&&roots.length===1&&(!rule||rule==='body')){
+   // whole doc
+  }
+  const box=ask('调整页面划分方式','只改变左边页面卡片怎么拆分，不会删改内容。选错可随时 Ctrl+Z 撤销。','应用',()=>{
+   const next=selField.value;
+   applyPaginationRuleChange(next);
+   return true;
+  });
+  const opts=[['auto','自动识别（推荐）'],['body','整份文档作为 1 页'],['section','按 section 标签分页'],['.slide','按 .slide 类分页'],['.page','按 .page 类分页'],['article','按 article 标签分页']];
+  const selField=inputField('页面划分方式',(opts.some(o=>o[0]===rule)?rule:'auto'),()=>{},'select',opts).lastChild;
+  box.appendChild(selField.parentElement);
+ };
+
+ function applyPaginationRuleChange(next){
+  if(next===rule||(next==='auto'&&rule==='auto'))return;
+  const oldRule=rule||'auto';
+  const oldHereUid=(here&&here.getAttribute)?(here.getAttribute('data-wb-uid')||''):'';
+  const oldHereIdx=(typeof roots!=='undefined'&&roots)?roots.indexOf(here):0;
+  const out=detect(model,next==='auto'?'auto':next);
+  if(!out||!out.list||!out.list.length){note('未找到符合该规则的页面');return}
+  setupPages(out,next);
+  if(next==='auto')rule='auto';
+  verNow=++verSeq;changed=verNow;future=[];
+  past.push({kind:'rule',label:'切换分页方式',oldRule, newRule:next, oldHereUid,newHereUid:(here&&here.getAttribute)?(here.getAttribute('data-wb-uid')||''):'',oldHereIdx:Math.max(0,oldHereIdx),newHereIdx:Math.max(0,oldHereIdx),vBefore:verNow-1,vAfter:verNow,savedVerBefore:savedVer,savedVerAfter:savedVer});
+  if(past.length>150)past.shift();
+  try{update()}catch(_){}
+  note('已切换分页方式，当前共 '+roots.length+' 页（按 Ctrl+Z 可撤销）');
+ }
 
  window.__stabilityApi={
   detectSmart:(doc,sel)=>smartDetect(doc,sel||'auto'),
