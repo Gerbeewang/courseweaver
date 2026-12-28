@@ -450,22 +450,50 @@
     try{doc.body.style.setProperty('height',H+'px','important');doc.documentElement.style.setProperty('height',H+'px','important')}catch(_){}
     canvas.style.setProperty('height',H+'px','important');
    }else{
-    __cwNormalizePageFrame(doc,canvas,W,H);
-    // For built-in #stage deck: lock #stage and .scene to exact W×H (and stage transform neutralized) so no right/bottom white border appears
-    const stEl=doc.getElementById('stage');
-    if(stEl){
-     stEl.style.setProperty('width',W+'px','important');
-     stEl.style.setProperty('height',H+'px','important');
-     stEl.style.setProperty('position','relative','important');
-     stEl.style.setProperty('left','0px','important');
-     stEl.style.setProperty('top','0px','important');
-     stEl.style.setProperty('transform','none','important');
-     stEl.style.setProperty('zoom','1','important');
+    // For built-in #stage decks: use the page's OWN stageLayout + fitScene so .scene width/left/--fit/top are computed natively
+    if(here.closest && here.closest('#stage') && typeof stageLayout==='function'){
+     // Position #stage cleanly at (0,0) inside iframe without translate(-50%,-50%)
+     const stEl=doc.getElementById('stage');
+     if(stEl){
+      stEl.style.setProperty('position','relative','important');
+      stEl.style.setProperty('left','0px','important');
+      stEl.style.setProperty('top','0px','important');
+      stEl.style.setProperty('transform','none','important');
+      stEl.style.setProperty('width','1600px','important');
+      stEl.style.setProperty('height','900px','important');
+      stEl.style.setProperty('margin','0','important');
+     }
+     try{stageLayout(doc,canvas,here)}catch(_){}
+     // Ensure stageLayout's position absolute on #stage doesn't push it offscreen (it sets position:absolute; top:0; left:0 -> fine)
+     if(stEl){
+      stEl.style.setProperty('position','absolute','important');
+      stEl.style.setProperty('left','0px','important');
+      stEl.style.setProperty('top','0px','important');
+      stEl.style.setProperty('transform','none','important');
+     }
+     // Restore pageEl natural slide position (inset:0) & apply fitScene for .scene native scaling & vertical centering
+     canvas.style.setProperty('position','absolute','important');
+     canvas.style.setProperty('inset','0px','important');
+     canvas.style.setProperty('width','1600px','important');
+     canvas.style.setProperty('height','900px','important');
+     canvas.style.setProperty('margin','0','important');
+     try{fitScene(canvas)}catch(_){}
+     // Apply cover --plate background onto page element via inline style so background always renders on canvas root
+     try{
+      const dp=(here.getAttribute&&here.getAttribute('data-p'))||canvas.getAttribute('data-p');
+      if(dp&&typeof backgrounds!=='undefined'&&backgrounds.get(dp)){
+       canvas.style.setProperty('background-image','var(--plate)','important');
+       canvas.style.setProperty('background-size','cover','important');
+       canvas.style.setProperty('background-position','center','important');
+       canvas.style.setProperty('background-repeat','no-repeat','important');
+       canvas.setAttribute('data-wb-bg','');
+      }
+     }catch(_){}
+     W=1600;H=900;
+    }else{
+     __cwNormalizePageFrame(doc,canvas,W,H);
     }
-    const scEl=canvas.querySelector('.scene');
-    if(scEl){scEl.style.setProperty('width',W+'px','important');scEl.style.setProperty('height',H+'px','important');scEl.style.setProperty('--fit','1','important');}
    }
-
    // Preserve model body background when editing whole body
    try{
     if(here===model.body&&model.body.style&&model.body.style.background){

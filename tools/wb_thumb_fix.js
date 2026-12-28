@@ -78,7 +78,9 @@
   const doc=frame.contentDocument;
   if(!doc||!doc.body)return;
 
+  const isNative=(source&&source.closest&&source.closest('#stage'));
   let natural=(typeof cwNaturalBoxOf==='function')?cwNaturalBoxOf(source):null;
+  if(isNative)natural={W:1600,H:900};
   if(!natural)natural={W:1600,H:900};
   const W=natural.W, H=natural.H;
 
@@ -98,7 +100,11 @@
    if(built){
     __cwMountTreeInto(doc,built);
     const pageEl=__cwFindClonedPageEl(doc,source);
-    __cwNormalizePageFrame(doc,pageEl,W,H);
+    if(isNative&&typeof __cwRenderNativeStageSlide==='function'){
+     __cwRenderNativeStageSlide(doc,pageEl,source);
+    }else{
+     __cwNormalizePageFrame(doc,pageEl,W,H);
+    }
     if(source===model.body&&model.body.style&&model.body.style.background){
      pageEl.style.setProperty('background',model.body.style.background,'important');
     }

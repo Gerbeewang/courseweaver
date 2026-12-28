@@ -101,6 +101,73 @@ function __cwFindClonedPageEl(doc, sourceNode){
 
 // Shared layout normalizer: flattens ancestors & positions pageEl at (0,0), hides sibling pages/chrome.
 // Does NOT touch pageEl's width/height unless explicit W/H are passed.
+function __cwIsNativeStageSlide(doc, pageEl){
+ try{return !!(pageEl && pageEl.closest && pageEl.closest('#stage'));}catch(_){return false}
+}
+
+// Render a native #stage slide using the page's own stageLayout/fitScene logic so padding, left/right & vertical centering match 100%
+function __cwRenderNativeStageSlide(doc, pageEl, sourceNode){
+ if(!doc||!pageEl)return {W:1600,H:900};
+ // Ensure model's head styles are present (caller already mounted them)
+ let st=doc.getElementById('__cwStageNormCss');
+ if(!st){st=doc.createElement('style');st.id='__cwStageNormCss';(doc.head||doc.documentElement).appendChild(st)}
+ st.textContent=[
+  'html,body{margin:0!important;padding:0!important;width:1600px!important;height:900px!important;overflow:hidden!important;background:#06191b!important;transform:none!important;position:relative!important;scrollbar-width:none!important}',
+  '.rv,.reveal,.fragment{opacity:1!important;visibility:visible!important;animation:none!important}',
+  'body > header,body > footer,body > nav,body > a.skip,.topbar,.ctrl,#strip,.drawer,.keyhint,.notes,aside.notes{display:none!important}',
+  'body > #stage{position:relative!important;left:0!important;top:0!important;margin:0!important;width:1600px!important;height:900px!important;transform:none!important}'
+ ].join('\n');
+ // Hide sibling slides inside #stage, keep shared chrome (.schoolmark etc) as stageLayout expects
+ let stgEl=doc.getElementById('stage');
+ if(stgEl){
+  Array.from(stgEl.children).forEach(ch=>{
+   if(ch!==pageEl && (ch.classList.contains('slide') || ch.hasAttribute('data-p')))ch.style.setProperty('display','none','important');
+  });
+ }
+ pageEl.removeAttribute('hidden');pageEl.removeAttribute('inert');
+ pageEl.classList.add('active','current');pageEl.classList.remove('past','future');
+ // Use original stageLayout if available (uses doc #stage), else manual equivalent
+ try{
+  if(typeof stageLayout==='function')stageLayout(doc,pageEl,sourceNode||pageEl);
+ }catch(_){}
+ // Force #stage clean coords (stageLayout sets position:absolute;top:0;left:0;transform:none -> already 0,0)
+ if(stgEl){
+  stgEl.style.setProperty('position','absolute','important');
+  stgEl.style.setProperty('left','0px','important');
+  stgEl.style.setProperty('top','0px','important');
+  stgEl.style.setProperty('width','1600px','important');
+  stgEl.style.setProperty('height','900px','important');
+  stgEl.style.setProperty('transform','none','important');
+ }
+ // Page fills #stage (1600x900)
+ pageEl.style.setProperty('position','absolute','important');
+ pageEl.style.setProperty('left','0px','important');
+ pageEl.style.setProperty('top','0px','important');
+ pageEl.style.setProperty('right','0px','important');
+ pageEl.style.setProperty('bottom','0px','important');
+ pageEl.style.setProperty('width','1600px','important');
+ pageEl.style.setProperty('height','900px','important');
+ pageEl.style.setProperty('margin','0','important');
+ pageEl.style.setProperty('display','block','important');
+ pageEl.style.setProperty('visibility','visible','important');
+ pageEl.style.setProperty('opacity','1','important');
+ // Hero cover background (--plate)
+ try{
+  const dp=pageEl.getAttribute('data-p');
+  if(dp&&typeof backgrounds!=='undefined'&&backgrounds.get(dp)){
+   pageEl.style.setProperty('background-image','var(--plate)','important');
+   pageEl.style.setProperty('background-size','cover','important');
+   pageEl.style.setProperty('background-position','center','important');
+   pageEl.style.setProperty('background-repeat','no-repeat','important');
+   pageEl.setAttribute('data-wb-bg','');
+  }
+ }catch(_){}
+ // Native fitScene computes --fit & top on :scope>.scene; run AFTER layout has width=1600 so measurements are real
+ try{if(typeof fitScene==='function')fitScene(pageEl)}catch(_){}
+ try{doc.defaultView.scrollTo(0,0)}catch(_){}
+ return {W:1600,H:900};
+}
+
 function __cwNormalizePageFrame(doc, pageEl, targetW, targetH){
  if(!doc||!doc.body||!pageEl)return;
  const win=doc.defaultView;
@@ -254,36 +321,14 @@ function __cwMeasureInSandbox(sourceNode){
  const built=__cwBuildCleanTree(sourceNode);
  __cwMountTreeInto(doc,built);
  const pageEl=__cwFindClonedPageEl(doc,sourceNode);
- const win=doc.defaultView;
-
- // Read ORIGINAL parent/track layout in the fresh sandbox BEFORE touching any parent inline styles
- try{
-  const pp=pageEl.parentElement;
-  if(pp){
-   const pcs=win.getComputedStyle(pp);
-   origParentDisplay=pcs.display||'';
-   origParentFlexDir=pcs.flexDirection||'';
-   // True horizontal track: nowrap flex row whose intrinsic content overflows horizontally, or width > viewport
-   if(origParentDisplay==='flex'&&(origParentFlexDir==='row'||origParentFlexDir==='row-reverse'||origParentFlexDir==='')){
-    const wrap=pcs.flexWrap||'nowrap';
-    if(wrap==='nowrap'&&(pcs.width==='300%'||/width\s*:\s*[\d.]+\s*%/i.test(pageEl.getAttribute('style')||'')||true)){
-     // Confirm page fraction: if page's natural width at 1600px track width is less than 90% of track width, it's a track slide
-     origParentDisplay='__track_row__';
-    }
-   }
-  }
- }catch(_){}
-
- // Ensure parent containers have stable 1600px width so % children resolve against 1600 (not collapsed block)
- let p=pageEl.parentElement,hop=0;
- while(p&&p!==doc.body&&hop++<12){
-  p.style.setProperty('width','1600px','important');
-  p=p.parentElement;
+ if(__cwIsNativeStageSlide(doc,pageEl)){
+  return __cwRenderNativeStageSlide(doc,pageEl,sourceNode);
  }
- pageEl.style.setProperty('width','auto','important');
- // Re-read original computed width? We wiped width:auto! So read inline/computed design width BEFORE this:
- // Instead restore source's own style.width if it had one (we removed style on shells only, pageEl clone kept its style!)
- return __cwFinishSandboxMeasure(doc,pageEl,sourceNode,origParentDisplay,origParentFlexDir);
+ // Non-stage slide: measure original layout inside 1600x900 viewport
+ __cwNormalizePageFrame(doc,pageEl,0,0);
+ let p=pageEl.parentElement,hop=0;
+ while(p&&p!==doc.body&&hop++<12){p.style.setProperty('width','1600px','important');p=p.parentElement}
+ return __cwFinishSandboxMeasure(doc,pageEl,sourceNode,'','');
 }
 
 function __cwFinishSandboxMeasure(doc,pageEl,sourceNode,origParentDisplay,origParentFlexDir){
