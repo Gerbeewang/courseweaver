@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "courseware-workbench": {
+      "command": "node",
+      "args": [
+        "E:/workspace/03_项目/01_project/HTML编辑工作台/release/mcp/courseware_workbench_mcp.js"
+      ]
+    }
+  }
+}
