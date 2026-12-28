@@ -46,16 +46,23 @@ function __cwMountTreeInto(doc, built){
  for(const a of attrs){try{doc.documentElement.setAttribute(a.name,a.value)}catch(_){}}
 
  doc.head.replaceChildren();
- model.querySelectorAll('head style,head link[rel="stylesheet"]').forEach(s=>{
+ // Inject FULL original <style> tags from model head (preserving --plate variables, theme vars & background rules verbatim)
+ model.querySelectorAll('head style:not([media="print"]),head link[rel="stylesheet"]').forEach(s=>{
   try{doc.head.appendChild(s.cloneNode(true))}catch(_){}
  });
- const bgCss=(typeof backgrounds!=='undefined'&&sourceNodeDatasetP(built))||'';
  const neut=(typeof neutralCSS!=='undefined'&&neutralCSS)?neutralCSS:'';
+ // Explicitly support --plate background variable with data-wb-bg or direct .slide[data-p] background so covers show their hero image
+ let bgRules='';
+ if(typeof backgrounds!=='undefined'&&backgrounds&&backgrounds.forEach){
+  backgrounds.forEach((ruleStr,p)=>{
+   const m=String(ruleStr).match(/--plate\s*:\s*([^;]+)/);
+   if(m){bgRules+='.slide[data-p="'+p+'"]{background-image:var(--plate);background-size:cover;background-position:center no-repeat;background-repeat:no-repeat;}\n';}
+  });
+ }
  const st=doc.createElement('style');
- st.textContent=(bgCss||'')+'\n'+neut;
+ st.textContent='.reveal,.rv,.fragment{opacity:1!important;visibility:visible!important;transform:none!important}\n'+bgRules+'\n'+neut+'\n';
  doc.head.appendChild(st);
 
- // Preserve body inline colors, CSS variables (--*), fonts; strip only layout-constraining box properties
  const bodyEl=doc.importNode(built.body,false);
  ['width','height','min-height','max-height','overflow','overflow-x','overflow-y','transform','margin','margin-top','margin-left','margin-right','margin-bottom','position','top','left','padding'].forEach(prop=>{
   bodyEl.style.removeProperty(prop);

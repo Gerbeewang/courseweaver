@@ -583,7 +583,19 @@ function magnify(v){
  box.scrollLeft=x*box.scrollWidth-box.clientWidth/2;box.scrollTop=y*box.scrollHeight-box.clientHeight/2
 }"""
     new_resize_block = r"""function naturalPageBox(){
- if(typeof deck!=='undefined'&&deck)return {W:1920,H:1080,kind:'slide'};
+ if(typeof deck!=='undefined'&&deck){
+  // Read the real stage design size from #stage (e.g. 1600×900) instead of hardcoded 1920×1080 which caused white strips on 1600×900 decks
+  let sw=1600,sh=900;
+  try{
+   const stEl=model.querySelector('#stage');
+   if(stEl){
+    const stl=stEl.getAttribute('style')||'';
+    const mw=stl.match(/(?:^|;)\s*width\s*:\s*([\d.]+)px/i), mh=stl.match(/(?:^|;)\s*height\s*:\s*([\d.]+)px/i);
+    if(mw&&mh&&parseFloat(mw[1])>200){sw=parseFloat(mw[1]);sh=parseFloat(mh[1]);}
+   }
+  }catch(_){}
+  return {W:Math.round(sw),H:Math.round(sh),kind:'slide'};
+ }
  if(here&&here!==model.body&&typeof cwNaturalBoxOf==='function'){
   try{const b=cwNaturalBoxOf(here);if(b&&b.W>40&&b.H>40)return {W:Math.round(b.W),H:Math.round(b.H),kind:'slide'}}catch(_){}
  }

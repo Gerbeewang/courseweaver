@@ -451,6 +451,19 @@
     canvas.style.setProperty('height',H+'px','important');
    }else{
     __cwNormalizePageFrame(doc,canvas,W,H);
+    // For built-in #stage deck: lock #stage and .scene to exact W×H (and stage transform neutralized) so no right/bottom white border appears
+    const stEl=doc.getElementById('stage');
+    if(stEl){
+     stEl.style.setProperty('width',W+'px','important');
+     stEl.style.setProperty('height',H+'px','important');
+     stEl.style.setProperty('position','relative','important');
+     stEl.style.setProperty('left','0px','important');
+     stEl.style.setProperty('top','0px','important');
+     stEl.style.setProperty('transform','none','important');
+     stEl.style.setProperty('zoom','1','important');
+    }
+    const scEl=canvas.querySelector('.scene');
+    if(scEl){scEl.style.setProperty('width',W+'px','important');scEl.style.setProperty('height',H+'px','important');scEl.style.setProperty('--fit','1','important');}
    }
 
    // Preserve model body background when editing whole body

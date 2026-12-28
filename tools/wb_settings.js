@@ -516,7 +516,30 @@ async function showFirstRunDataDirDialog(){
  };
 
  document.body.appendChild(dlg);
- dlg.showModal();
+ // NON-MODAL show(): no backdrop, does NOT block clicks on canvas outside the card!
+ dlg.show();
+ // Auto-close gracefully if user opens/edits a document, clicks outside the card, or presses Esc
+ const autoDismiss=(e)=>{
+  if(!dlg.isConnected){document.removeEventListener('pointerdown',autoDismiss,true);return}
+  if(e&&dlg.contains(e.target))return; // clicks inside card keep it open
+  try{dlg.close()}catch(_){}
+  try{dlg.remove()}catch(_){}
+  document.removeEventListener('pointerdown',autoDismiss,true);
+  document.removeEventListener('keydown',onEsc,true);
+ };
+ const onEsc=(ev)=>{if(ev.key==='Escape'){try{dlg.close()}catch(_){};try{dlg.remove()}catch(_){};document.removeEventListener('pointerdown',autoDismiss,true);document.removeEventListener('keydown',onEsc,true)}};
+ setTimeout(()=>{document.addEventListener('pointerdown',autoDismiss,true)},120);
+ document.addEventListener('keydown',onEsc,true);
+ // Also auto-dismiss if a model becomes loaded (user opened/created a document via any path)
+ const mo=new MutationObserver(()=>{
+  if(typeof model!=='undefined'&&model){
+   try{mo.disconnect()}catch(_){}
+   try{dlg.close()}catch(_){};try{dlg.remove()}catch(_){}
+   document.removeEventListener('pointerdown',autoDismiss,true);
+   document.removeEventListener('keydown',onEsc,true);
+  }
+ });
+ mo.observe(document.body,{attributes:true,attributeFilter:['class']});
 }
 
 window.__showFirstRunDataDirDialog=showFirstRunDataDirDialog;
