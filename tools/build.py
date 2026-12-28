@@ -59,6 +59,7 @@ def main():
         "-resource:sdk/native/WebView2Loader.dll,EditWorkbench.native.WebView2Loader.dll",
         "-resource:app.html,EditWorkbench.web.app.html",
         "-resource:app.ico,EditWorkbench.web.app.ico",
+        "-resource:courseware_workbench_mcp.js,EditWorkbench.mcp.courseware_workbench_mcp.js",
     ] + extra + ["Program.cs"]
 
     if os.path.exists(OUT_EXE):
@@ -69,8 +70,14 @@ def main():
             old_bak = OUT_EXE + ".prev_" + str(int(__import__('time').time())) + ".bak"
             os.rename(OUT_EXE, old_bak)
             print("Old running exe moved to:", old_bak)
+    mcp_src = os.path.join(HERE, "courseware_workbench_mcp.js")
+    if os.path.exists(mcp_src):
+        subprocess.check_call(["node", "--check", mcp_src], cwd=HERE)
+        os.makedirs(os.path.join(OUT_DIR, "mcp"), exist_ok=True)
+        import shutil as _sh
+        _sh.copy2(mcp_src, os.path.join(OUT_DIR, "mcp", "courseware_workbench_mcp.js"))
     # Syntax gate: verify all JS modules parse cleanly before packaging.
-    for js_name in ("wb_core.js", "wb_annotations.js", "wb_ui.js", "wb_loop.js", "wb_mcp_client.js", "wb_markup.js", "wb_ps_tools.js", "wb_format_tool.js", "wb_tool_arbiter.js", "wb_recent.js", "wb_pro_suite.js", "wb_diff_review.js", "wb_locate_page.js", "wb_page_box.js", "wb_thumb_fix.js", "wb_stability.js", "wb_disabled_pages.js", "wb_motion.js"):
+    for js_name in ("wb_core.js", "wb_annotations.js", "wb_ui.js", "wb_loop.js", "wb_mcp_client.js", "wb_mcp_pro.js", "wb_markup.js", "wb_ps_tools.js", "wb_format_tool.js", "wb_tool_arbiter.js", "wb_recent.js", "wb_pro_suite.js", "wb_diff_review.js", "wb_locate_page.js", "wb_page_box.js", "wb_thumb_fix.js", "wb_stability.js", "wb_disabled_pages.js", "wb_motion.js"):
         js_path = os.path.join(HERE, js_name)
         if os.path.exists(js_path):
             if len(open(js_path, encoding="utf-8").read()) < 1000:

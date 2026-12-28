@@ -439,28 +439,60 @@
   }
  }
  function openMcpGuideDialog(){
-  const mcpPath='E:/workspace/03_项目/01_project/HTML编辑工作台/release/mcp/courseware_workbench_mcp.js';
-  const cfgText=JSON.stringify({mcpServers:{'courseware-workbench':{command:'node',args:[mcpPath]}}},null,2);
   closePageMenu();
   $('heading').textContent='本地智能体接管（MCP）';
   $('warning').textContent='';dialog.className='wide mcpGuideDlg';
   const box=$('content');box.replaceChildren();
   const steps=element('div','','mcpSteps');
-  [['1','加配置','复制下方配置，粘贴到智能体的 MCP 配置里并重启它。'],['2','写批注','在右侧「本页批注」写好哪几页要改、怎么改。'],['3','说「开始」','只对智能体发「开始」两个字，它直接改这里的页面。']].forEach(([n,t,d])=>{
+  [
+   ['1','加配置','复制下方 JSON 配置到任意支持 MCP 的智能体（Claude / Cursor / ZCode 等）并重启它。'],
+   ['2','直接说需求','例如「帮我做一份带动画和粒子特效的 5 页课件」或写好批注后说「开始」。'],
+   ['3','自动搭+自检','智能体能精细增改元素、加 CSS/Canvas 特效、自己截图看效果，满意后导出独立 HTML。']
+  ].forEach(([n,t,d])=>{
    const st=element('div','','mcpStep');
    st.append(element('div',n,'mNum'),element('div',t,'mTitle'),element('div',d,'mDesc'));
    steps.appendChild(st);
   });
   box.appendChild(steps);
-  box.appendChild(element('div',cfgText,'codeBox'));
+  const codeBox=element('div','正在获取配置…','codeBox');codeBox.style.minHeight='84px';
+  box.appendChild(codeBox);
+  const applyCfg=(cfgStr)=>{
+   codeBox.textContent=cfgStr;
+   codeBox.dataset.cfgReady='1';
+   window.__mcpGuideCurrentCfg=cfgStr;
+  };
+  // Fetch deployed MCP script path from C# (auto-deployed on startup to %LOCALAPPDATA%\CoursewareWorkbench\mcp\)
+  if(window.chrome&&window.chrome.webview){
+   const reqId='mcpCfg_'+Date.now();
+   const onMsg=e=>{
+    let m=e.data;if(typeof m==='string'){try{m=JSON.parse(m)}catch(_){return}}
+    if(m&&m.__cwReply===reqId){
+     window.chrome.webview.removeEventListener('message',onMsg);
+     let p=m.payload;if(typeof p==='string'){try{p=JSON.parse(p)}catch(_){}}
+     if(p&&p.configJson){
+      let pretty=p.configJson;try{pretty=JSON.stringify(JSON.parse(p.configJson),null,2)}catch(_){}
+      applyCfg(pretty);
+     }else{
+      applyCfg('{"mcpServers":{"courseware-workbench":{"command":"node","args":["未检测到路径，请重开软件"]}}}');
+     }
+    }
+   };
+   window.chrome.webview.addEventListener('message',onMsg);
+   window.chrome.webview.postMessage({type:'getMcpInfo',reqId});
+  }else{
+   applyCfg('{"mcpServers":{"courseware-workbench":{"command":"node","args":["courseware_workbench_mcp.js"]}}}');
+  }
   const doneBtn=button('知道了',()=>dialog.close('ok'),'main');
   const bCopy=button('复制配置',()=>{
-   if(navigator.clipboard)navigator.clipboard.writeText(cfgText).catch(()=>{});
-   const r=document.createRange();const cb=box.querySelector('.codeBox');r.selectNodeContents(cb);const sel=getSelection();sel.removeAllRanges();sel.addRange(r);
-   try{document.execCommand('copy')}catch(_){}
-   note('配置已复制！粘贴到智能体的 MCP 配置文件里即可');
+   const txt=window.__mcpGuideCurrentCfg||codeBox.textContent;
+   if(navigator.clipboard)navigator.clipboard.writeText(txt).catch(()=>{});
+   try{const r=document.createRange();r.selectNodeContents(codeBox);const s=getSelection();s.removeAllRanges();s.addRange(r);document.execCommand('copy')}catch(_){}
+   note('MCP 配置已复制！粘贴到智能体的 MCP 配置文件中并重启即可');
   });
-  const bSave=button('保存配置文件',()=>{nativeHost.writeFile('课件工作台MCP配置.json','export',cfgText,'').then(r=>{if(r&&r.ok)note('已保存配置文件')})});
+  const bSave=button('保存配置文件',()=>{
+   const txt=window.__mcpGuideCurrentCfg||codeBox.textContent;
+   nativeHost.writeFile('课件工作台MCP配置.json','export',txt,'').then(r=>{if(r&&r.ok)note('已保存配置文件')});
+  });
   $('actions').replaceChildren(bSave,bCopy,doneBtn);
   if(!dialog.open)dialog.showModal();
  }

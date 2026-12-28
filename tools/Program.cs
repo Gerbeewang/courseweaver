@@ -11,7 +11,7 @@ using System.Windows.Forms;
 using System.Web.Script.Serialization;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
-[assembly: System.Reflection.AssemblyVersion("1.5.7.0")]
+[assembly: System.Reflection.AssemblyVersion("1.6.0.0")]
 
 internal static class Program
 {
@@ -96,6 +96,25 @@ internal static class Program
                 Path.Combine(webDir, "app.html"), true);
             ExtractResource("EditWorkbench.web.app.ico",
                 Path.Combine(webDir, "app.ico"), true);
+
+            // Embed & deploy MCP stdio server to a stable, version-independent path (no hardcoded dev paths).
+            string mcpStableDir = Path.Combine(rootDir, "mcp");
+            try
+            {
+                Directory.CreateDirectory(mcpStableDir);
+                ExtractResource("EditWorkbench.mcp.courseware_workbench_mcp.js",
+                    Path.Combine(mcpStableDir, "courseware_workbench_mcp.js"), true);
+            }
+            catch { }
+            try
+            {
+                string exeDir = AppDomain.CurrentDomain.BaseDirectory;
+                string portableDir = Path.Combine(exeDir, "mcp");
+                Directory.CreateDirectory(portableDir);
+                ExtractResource("EditWorkbench.mcp.courseware_workbench_mcp.js",
+                    Path.Combine(portableDir, "courseware_workbench_mcp.js"), true);
+            }
+            catch { }
 
             SetDllDirectory(_nativeDir);
             IntPtr h = LoadLibrary(Path.Combine(_nativeDir, "WebView2Loader.dll"));
@@ -550,6 +569,92 @@ internal sealed class MainForm : Form
                 string reqId = msg.ContainsKey("reqId") ? Convert.ToString(msg["reqId"]) : "";
                 string resJson = NativePickHtml();
                 SendReply(reqId, resJson);
+            }
+            else if (type == "mcpCaptureRectReq")
+            {
+                string reqId = msg.ContainsKey("reqId") ? Convert.ToString(msg["reqId"]) : "";
+                double cx = msg.ContainsKey("cropX") ? Convert.ToDouble(msg["cropX"]) : 0;
+                double cy = msg.ContainsKey("cropY") ? Convert.ToDouble(msg["cropY"]) : 0;
+                double cw = msg.ContainsKey("cropW") ? Convert.ToDouble(msg["cropW"]) : 0;
+                double ch = msg.ContainsKey("cropH") ? Convert.ToDouble(msg["cropH"]) : 0;
+                bool fullWin = msg.ContainsKey("fullWindow") && Convert.ToBoolean(msg["fullWindow"]);
+                try
+                {
+                    string b64 = await CaptureScreenshotBase64Async(cx, cy, cw, ch, fullWin);
+                    var okDict = new Dictionary<string, object>();
+                    okDict["ok"] = true; okDict["base64"] = b64;
+                    SendReply(reqId, _json.Serialize(okDict));
+                }
+                catch (Exception ex)
+                {
+                    var errDict = new Dictionary<string, object>();
+                    errDict["ok"] = false; errDict["error"] = ex.Message;
+                    SendReply(reqId, _json.Serialize(errDict));
+                }
+            }
+            else if (type == "getMcpInfo")
+            {
+                string reqId = msg.ContainsKey("reqId") ? Convert.ToString(msg["reqId"]) : "";
+                string mcpDir = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "CoursewareWorkbench", "mcp");
+                string serverPath = Path.Combine(mcpDir, "courseware_workbench_mcp.js");
+                var info = new Dictionary<string, object>();
+                info["ok"] = true;
+                info["serverPath"] = serverPath;
+                info["serverExists"] = File.Exists(serverPath);
+                info["bridgePort"] = BridgePort;
+                info["bridgeRunning"] = BridgeRunning;
+                var cfg = new Dictionary<string, object>();
+                var servers = new Dictionary<string, object>();
+                var entry = new Dictionary<string, object>();
+                entry["command"] = "node";
+                var argList = new List<string>();
+                argList.Add(serverPath.Replace("\\", "/"));
+                entry["args"] = argList;
+                servers["courseware-workbench"] = entry;
+                cfg["mcpServers"] = servers;
+                info["configJson"] = _json.Serialize(cfg);
+                // Return pretty formatted config JSON via simple formatter or raw (valid JSON either way)
+                SendReply(reqId, _json.Serialize(info));
+            }
+            else if (type == "writeBase64FileReq")
+            {
+                string reqId = msg.ContainsKey("reqId") ? Convert.ToString(msg["reqId"]) : "";
+                string target = msg.ContainsKey("path") ? Convert.ToString(msg["path"]) : "";
+                string b64 = msg.ContainsKey("data") ? Convert.ToString(msg["data"]) : "";
+                try
+                {
+                    if (string.IsNullOrWhiteSpace(target)) throw new Exception("缺少保存路径");
+                    string full = Path.GetFullPath(target);
+                    string dir = Path.GetDirectoryName(full);
+                    if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
+                    File.WriteAllBytes(full, Convert.FromBase64String(b64));
+                    SendReply(reqId, _json.Serialize(new Dictionary<string, object> { { "ok", true }, { "path", full } }));
+                }
+                catch (Exception ex)
+                {
+                    SendReply(reqId, _json.Serialize(new Dictionary<string, object> { { "ok", false }, { "error", ex.Message } }));
+                }
+            }
+            else if (type == "writeToPathReq")
+            {
+                string reqId = msg.ContainsKey("reqId") ? Convert.ToString(msg["reqId"]) : "";
+                string target = msg.ContainsKey("path") ? Convert.ToString(msg["path"]) : "";
+                string content = msg.ContainsKey("content") ? Convert.ToString(msg["content"]) : "";
+                try
+                {
+                    if (string.IsNullOrWhiteSpace(target)) throw new Exception("缺少保存路径");
+                    string full = Path.GetFullPath(target);
+                    string dir = Path.GetDirectoryName(full);
+                    if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
+                    using (var sw = new StreamWriter(full, false, new UTF8Encoding(false))) { sw.Write(content ?? ""); }
+                    SendReply(reqId, _json.Serialize(new Dictionary<string, object> { { "ok", true }, { "path", full } }));
+                }
+                catch (Exception ex)
+                {
+                    SendReply(reqId, _json.Serialize(new Dictionary<string, object> { { "ok", false }, { "error", ex.Message } }));
+                }
             }
             else if (type == "toggleFullscreen")
             {
@@ -1546,7 +1651,7 @@ internal sealed class MainForm : Form
                     }
                 }));
 
-                var completed = await System.Threading.Tasks.Task.WhenAny(tcs.Task, System.Threading.Tasks.Task.Delay(30000));
+                var completed = await System.Threading.Tasks.Task.WhenAny(tcs.Task, System.Threading.Tasks.Task.Delay(120000));
                 if (completed == tcs.Task)
                 {
                     responseJson = await tcs.Task;
@@ -2052,6 +2157,47 @@ internal sealed class MainForm : Form
     }
 
     private bool _exitApproved;
+
+    private async System.Threading.Tasks.Task<string> CaptureScreenshotBase64Async(double cropX, double cropY, double cropW, double cropH, bool fullWindow)
+    {
+        CoreWebView2 core = _webView != null ? _webView.CoreWebView2 : null;
+        if (core == null) throw new Exception("浏览器内核未就绪");
+        using (var ms = new MemoryStream())
+        {
+            await core.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, ms);
+            ms.Position = 0;
+            using (var fullImg = Image.FromStream(ms))
+            using (var bmp = new Bitmap(fullImg))
+            {
+                if (fullWindow) { return Convert.ToBase64String(ms.ToArray()); }
+                double vpW = Math.Max(1.0, _webView.Bounds.Width), vpH = Math.Max(1.0, _webView.Bounds.Height);
+                try
+                {
+                    string iwStr = await core.ExecuteScriptAsync("window.innerWidth");
+                    string ihStr = await core.ExecuteScriptAsync("window.innerHeight");
+                    double pw, ph;
+                    if (double.TryParse(iwStr, out pw) && pw > 10) vpW = pw;
+                    if (double.TryParse(ihStr, out ph) && ph > 10) vpH = ph;
+                }
+                catch { }
+                double scaleX = bmp.Width / vpW, scaleY = bmp.Height / vpH;
+                int x = Math.Max(0, Math.Min(bmp.Width - 1, (int)Math.Round(cropX * scaleX)));
+                int y = Math.Max(0, Math.Min(bmp.Height - 1, (int)Math.Round(cropY * scaleY)));
+                int w = Math.Max(10, Math.Min(bmp.Width - x, (int)Math.Round(cropW * scaleX)));
+                int h = Math.Max(10, Math.Min(bmp.Height - y, (int)Math.Round(cropH * scaleY)));
+                using (var crop = new Bitmap(w, h))
+                using (var g = Graphics.FromImage(crop))
+                {
+                    g.DrawImage(bmp, new Rectangle(0, 0, w, h), new Rectangle(x, y, w, h), GraphicsUnit.Pixel);
+                    using (var outMs = new MemoryStream())
+                    {
+                        crop.Save(outMs, System.Drawing.Imaging.ImageFormat.Png);
+                        return Convert.ToBase64String(outMs.ToArray());
+                    }
+                }
+            }
+        }
+    }
 
     protected override void OnFormClosing(FormClosingEventArgs e)
     {

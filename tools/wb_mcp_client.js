@@ -35,6 +35,17 @@
  // Execute MCP tool calls on the live workbench model (all mutating tools go through record/snapshot undo stack -> Ctrl+Z works!)
  async function execTool(tool,args){
   args=args||{};
+  // Delegate fine-grained / batch / screenshot / live-preview tools to Pro MCP module
+  if(typeof window.__mcpProExec==='function'&&window.__mcpProBypass!==tool){
+   try{
+    const proRes=await window.__mcpProExec(tool,args);
+    if(proRes!==undefined)return proRes;
+   }catch(proErr){
+    return {ok:false,error:'MCP Pro 工具异常：'+String(proErr&&proErr.message||proErr)};
+   }
+  }
+  // Dynamic tools that are added on pro side via bridge names
+  if(['get_mcp_install_info','edit_page','manage_styles','manage_page','batch','open_preview','close_preview'].includes(tool))return {ok:false,error:'MCP Pro 模块未就绪'};
   switch(tool){
    case 'get_workbench_status':
     return {
@@ -126,28 +137,22 @@
     if(uid)newNode.setAttribute('data-wb-uid',uid);
     if(!newNode.getAttribute('data-p')&&oldNode.hasAttribute('data-p'))newNode.setAttribute('data-p',oldNode.getAttribute('data-p'));
 
-    // Perform undoable replacement via record()!
+    const preSnap=snapshotDoc();
     const parent=oldNode.parentNode;
-    const nextSibling=oldNode.nextSibling;
-    const replaceTo=(fromNode,toNode)=>{if(fromNode.parentNode)fromNode.parentNode.replaceChild(toNode,fromNode)};
-    record({
-     back:()=>replaceTo(newNode,oldNode),
-     forward:()=>replaceTo(oldNode,newNode),
-     target:newNode
-    });
-    // Replace in model now: record() only records callbacks, caller must execute forward once!
     parent.replaceChild(newNode,oldNode);
-    // Fix record bookkeeping: record() assumes forward already executed. We called record before replaceChild then replaced once -> net 1 execution.
-    roots[idx]=newNode;
-    selected=null;
-    drawList();navigate(newNode);render();
+    if(typeof window.__mcpSyncRootsFromDom==='function')window.__mcpSyncRootsFromDom(newNode,idx);else{roots[idx]=newNode;here=newNode}
+    const afterSnap=snapshotDoc();
+    const prevVer=verNow,vAfter=++verSeq;verNow=vAfter;changed=vAfter;future=[];
+    past.push({kind:'custom',label:'替换页面内容',beforeSnap:preSnap,afterSnap,vBefore:prevVer,vAfter,savedVerBefore:savedVer,savedVerAfter:savedVer});
+    if(past.length>150)past.shift();
+    clearCards();drawList(true);render(true);update();
     note('智能体已修改第 '+(idx+1)+' 页（可 Ctrl+Z 撤销）');
     return {ok:true,pageIndex:idx+1,message:'已更新第 '+(idx+1)+' 页并显示在工作台中'};
    }
 
    case 'insert_page':{
     if(!model)return {ok:false,error:'工作台当前没有打开课件'};
-    const pos=Math.max(0,Math.min(roots.length,args.afterPageIndex!==undefined?(+args.afterPageIndex-1):roots.length-1));
+    const pos=Math.max(0,Math.min(roots.length-1,args.afterPageIndex!==undefined?(+args.afterPageIndex-1):roots.length-1));
     const afterNode=roots[pos];
     let newNode;
     if(typeof args.html==='string'&&args.html.trim()){
@@ -163,15 +168,18 @@
     }
     if(newNode.removeAttribute)newNode.removeAttribute('data-wb-uid');
     const targetIndex=roots.indexOf(afterNode)+1;
-    const add=()=>{afterNode.parentNode.insertBefore(newNode,afterNode.nextSibling)};
-    const remove=()=>{if(newNode.parentNode)newNode.parentNode.removeChild(newNode)};
-    add();
-    record({back:remove,forward:add,target:newNode});
-    roots.splice(targetIndex,0,newNode);
+    const preSnap=snapshotDoc();
+    afterNode.after(newNode);
     if(args.intent||args.note){
      if(window.__mcpSetPageNote)window.__mcpSetPageNote(newNode,args.intent||'modify',args.note||'');
     }
-    drawList();here=newNode;navigate(newNode);render();
+    // Resync roots from real DOM via authoritative synchronizer
+    if(typeof window.__mcpSyncRootsFromDom==='function')window.__mcpSyncRootsFromDom(newNode,targetIndex);else{roots.splice(targetIndex,0,newNode);here=newNode}
+    const afterSnap=snapshotDoc();
+    const prevVer=verNow,vAfter=++verSeq;verNow=vAfter;changed=vAfter;future=[];
+    past.push({kind:'custom',label:'插入页面',beforeSnap:preSnap,afterSnap,vBefore:prevVer,vAfter,savedVerBefore:savedVer,savedVerAfter:savedVer});
+    if(past.length>150)past.shift();
+    clearCards();drawList(true);render(true);update();
     note('智能体插入了新页面（第 '+(targetIndex+1)+' 页）');
     return {ok:true,pageIndex:targetIndex+1,message:'已插入新页到第 '+(targetIndex+1)+' 页'};
    }
@@ -258,6 +266,7 @@
 
  // Auto-start MCP bridge when workbench loads
  startMcpBridge().then(()=>updateMcpBadge());
+ window.__mcpExecBridge=execTool;
  window.__mcpClient={
   start:startMcpBridge,
   isRunning:()=>mcpRunning,

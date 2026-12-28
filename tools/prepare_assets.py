@@ -52,6 +52,7 @@ def build_html():
     wb_page_box = open(os.path.join(OUT_DIR, "wb_page_box.js"), encoding="utf-8").read()
     wb_thumb_fix = open(os.path.join(OUT_DIR, "wb_thumb_fix.js"), encoding="utf-8").read()
     wb_stability = open(os.path.join(OUT_DIR, "wb_stability.js"), encoding="utf-8").read()
+    wb_mcp_pro = open(os.path.join(OUT_DIR, "wb_mcp_pro.js"), encoding="utf-8").read()
     wb_disabled_pages = open(os.path.join(OUT_DIR, "wb_disabled_pages.js"), encoding="utf-8").read()
     wb_motion = open(os.path.join(OUT_DIR, "wb_motion.js"), encoding="utf-8").read()
 
@@ -460,11 +461,39 @@ function travel(from,to,undo){
   if(undo)savedVer=step.savedVerBefore;
   update();return;
  }
+ const prevHere=here, prevIdx=roots.indexOf(here);
  (undo?step.back:step.forward)();
  to.push(step);verNow=undo?step.before:step.after;changed=verNow;
  if(!model)return;
- if(!step.sort&&!step.structure){here=step.page;selected=step.target&&here.contains(step.target)?step.target:null}
- if(!roots.includes(here))here=roots[0];
+ // Resync roots against real DOM after structural OR node add/remove/replace steps (prevents ghost roots & desynced cards/exports)
+ try{
+  const out=detect(model,rule||'auto');
+  if(out&&out.list&&out.list.length){
+   roots=out.list;
+  }else if(!out||!out.list||!out.list.length){
+   roots=[model.body];
+  }
+ }catch(_){}
+ if(!step.sort&&!step.structure){
+  let cand=null;
+  if(step.target&&step.target.isConnected){
+   cand=roots.find(r=>r===step.target)||roots.find(r=>r.contains(step.target));
+  }
+  if(!cand&&step.page&&step.page.isConnected&&(roots.includes(step.page)||step.page===model.body))cand=step.page;
+  if(!cand&&prevHere&&prevHere.isConnected&&(roots.includes(prevHere)||prevHere===model.body))cand=prevHere;
+  if(!cand&&roots.length)cand=roots[Math.max(0,Math.min(roots.length-1,prevIdx<0?0:prevIdx))];
+  here=cand||here;
+  selected=step.target&&here&&here.contains(step.target)?step.target:null;
+ }else{
+  if(step.target&&step.target.isConnected&&(roots.includes(step.target)||here===step.target))here=step.target;
+  if(!roots.includes(here)){
+   let cand=null;
+   if(step.target&&step.target.isConnected)cand=roots.find(r=>r===step.target||r.contains(step.target));
+   here=cand||roots[Math.max(0,Math.min(roots.length-1,prevIdx<0?0:prevIdx))]||roots[0]||here;
+  }
+ }
+ try{inspectDocument()}catch(_){}
+ try{clearCards()}catch(_){}
  drawList(!step.sort);if(step.sort)syncOrder();else render(true);
  inspect(selected);
  update();
@@ -515,7 +544,7 @@ window.doUndo=doUndo;window.doRedo=doRedo;
     text = replace_once(
         text,
         "const initial=JSON.parse($('example').textContent);",
-        esc_js(wb_core) + chr(10) + esc_js(wb_anno) + chr(10) + esc_js(wb_ui) + chr(10) + esc_js(wb_loop) + chr(10) + esc_js(wb_mcp_client) + chr(10) + esc_js(wb_markup) + chr(10) + esc_js(wb_ps_tools) + chr(10) + esc_js(wb_format_tool) + chr(10) + esc_js(wb_tool_arbiter) + chr(10) + esc_js(wb_recent) + chr(10) + esc_js(wb_pro_suite) + chr(10) + esc_js(wb_diff_review) + chr(10) + esc_js(wb_locate_page) + chr(10) + esc_js(wb_page_box) + chr(10) + esc_js(wb_thumb_fix) + chr(10) + esc_js(wb_stability) + chr(10) + esc_js(wb_disabled_pages) + chr(10) + esc_js(wb_motion) + chr(10) + "const initial=JSON.parse($('example').textContent);",
+        esc_js(wb_core) + chr(10) + esc_js(wb_anno) + chr(10) + esc_js(wb_ui) + chr(10) + esc_js(wb_loop) + chr(10) + esc_js(wb_mcp_client) + chr(10) + esc_js(wb_markup) + chr(10) + esc_js(wb_ps_tools) + chr(10) + esc_js(wb_format_tool) + chr(10) + esc_js(wb_tool_arbiter) + chr(10) + esc_js(wb_recent) + chr(10) + esc_js(wb_pro_suite) + chr(10) + esc_js(wb_diff_review) + chr(10) + esc_js(wb_locate_page) + chr(10) + esc_js(wb_page_box) + chr(10) + esc_js(wb_thumb_fix) + chr(10) + esc_js(wb_stability) + chr(10) + esc_js(wb_mcp_pro) + chr(10) + esc_js(wb_disabled_pages) + chr(10) + esc_js(wb_motion) + chr(10) + "const initial=JSON.parse($('example').textContent);",
     )
 
     # FINAL SAFETY: move preview.srcdoc initialization to right after preview const declaration so late UI code can never block canvas init.
@@ -674,6 +703,11 @@ function magnify(v){
         text = text.replace(_old_rlead, "const py=keep?$('panel').scrollTop:0;", 1)
     # Prefetch thumbnails slightly ahead of viewport so edge thumbnails are never blank
     text = text.replace("{root:$('pages'),rootMargin:'145px 0px'}", "{root:$('pages'),rootMargin:'320px 0px'}")
+    # Default to keeping scripts/animations ON when exporting a code-driven document (users expect effects to survive export)
+    _old_allow_chk = "allow=element('input');allow.type='checkbox';allow.checked=allowPlay;"
+    if _old_allow_chk in text:
+        text = text.replace(_old_allow_chk, "allow=element('input');allow.type='checkbox';allow.checked=allowPlay||codeDriven||hasDynamicScripts(model);", 1)
+
     with open(APP_HTML, "w", encoding="utf-8", newline="\n") as f:
         f.write(text)
     print(f"Wrote {APP_HTML} ({len(text)} chars)")
