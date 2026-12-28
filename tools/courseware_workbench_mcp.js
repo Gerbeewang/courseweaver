@@ -23,6 +23,28 @@ const { spawn } = require('child_process');
 // ---------------- Tool definitions ----------------
 const TOOLS = [
   {
+    name: 'list_windows',
+    description: '【多窗口管理】列出当前电脑上所有正在打开的课件工作台窗口（窗口编号、windowId、打开的文件名/标题、页数、当前页、未保存状态、MCP 端口）。当用户开了多个窗口或你想确认要改哪个工程时，先调用本工具查看。',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
+    name: 'set_target_window',
+    description: '【指定目标窗口】绑定接下来所有操作要修改的那个窗口。参数可传 windowId（如 "w1-a1b2"，来自 list_windows）或 port（该窗口的 MCP 端口号）。一旦绑定，后续所有读写操作只会发往这一个窗口；若该窗口被关闭，会报错停下而绝不会改到其他窗口上。多窗口同时存在时必须先绑定目标窗口再执行其他工具。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        windowId: { type: 'string', description: '目标窗口唯一 ID（来自 list_windows）' },
+        port: { type: 'number', description: '可选，目标窗口的桥接端口号' },
+      },
+    },
+  },
+  {
+    name: 'activate_target_window',
+    description: '把当前绑定的目标窗口（或指定的 windowId 窗口）置顶显示到屏幕最前面，方便用户亲眼确认智能体正在修改哪个窗口。无参数时默认置顶当前绑定的目标窗口。',
+    inputSchema: { type: 'object', properties: { windowId: { type: 'string' } }, additionalProperties: true },
+  },
+
+  {
     name: 'get_workbench_status',
     description: '获取课件工作台当前状态：文件名、总页数、当前页、是否有未保存修改、MCP 端口与支持的搭建/特效/截图能力清单。',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
@@ -131,6 +153,11 @@ const TOOLS = [
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   },
   {
+    name: 'open_new_workbench_window',
+    description: '新开一个独立的工作台窗口（不影响当前已打开的窗口）。可用于让智能体在另一个窗口里从零搭建一份新的课件，或打开磁盘上指定的 HTML 文件路径。',
+    inputSchema: { type: 'object', properties: { filePath: { type: 'string', description: '可选：要在新窗口中打开的本地 .html 文件完整路径；不传则新窗口打开空白起始页' } }, additionalProperties: false },
+  },
+  {
     name: 'open_preview',
     description: '在作者工作台中打开「运行预览」窗口（启用 JavaScript、CSS 动画与外部 CDN/图片资源），方便用户现场观看特效；支持 pageIndex 跳转到指定页展示。',
     inputSchema: {
@@ -219,20 +246,22 @@ const TOOLS = [
   },
 ];
 
-// ---------------- Bridge discovery & JSON transport ----------------
-function candidatePorts() {
-  const ports = [];
-  const envPort = parseInt(process.env.CW_BRIDGE_PORT || '', 10);
-  if (envPort) ports.push(envPort);
-  try {
-    const pf = path.join(__dirname, 'bridge_port.txt');
-    if (fs.existsSync(pf)) {
-      const p = parseInt(fs.readFileSync(pf, 'utf8').trim(), 10);
-      if (p && !ports.includes(p)) ports.push(p);
-    }
-  } catch (_) {}
-  for (let p = 17863; p <= 17875; p++) if (!ports.includes(p)) ports.push(p);
-  return ports;
+// ---------------- Multi-window Safe Bridge Router ----------------
+let boundTargetWindow = null; // { windowId, port } — once bound, NEVER falls back to another window!
+
+function httpGetJson(url, timeoutMs = 1500) {
+  return new Promise((resolve) => {
+    const req = http.get(url, { timeout: timeoutMs }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => {
+        try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))); }
+        catch (_) { resolve(null); }
+      });
+    });
+    req.on('error', () => resolve(null));
+    req.on('timeout', () => { req.destroy(); resolve(null); });
+  });
 }
 
 function postJson(port, urlPath, payload, timeoutMs = 125000) {
@@ -257,23 +286,125 @@ function postJson(port, urlPath, payload, timeoutMs = 125000) {
   });
 }
 
-let lastGoodPort = 0;
+function getPortsDir() {
+  // MCP script is deployed at <EXE_dir>\mcp\courseware_workbench_mcp.js -> window reg files at <EXE_dir>\mcp\ports\
+  const beside = path.join(__dirname, 'ports');
+  try { if (fs.existsSync(beside)) return beside; } catch (_) {}
+  try { return path.join(process.cwd(), 'ports'); } catch (_) { return beside; }
+}
 
-async function callBridge(tool, args) {
-  const ports = [];
-  if (lastGoodPort) ports.push(lastGoodPort);
-  for (const p of candidatePorts()) if (!ports.includes(p)) ports.push(p);
-  for (const p of ports) {
-    const r = await postJson(p, '/exec', { tool, args }, 125000);
-    if (r.okHttp && r.body) {
-      lastGoodPort = p;
-      return r.body;
+function isPidAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (_) { return false; }
+}
+
+async function discoverLiveWindows() {
+  const candidates = new Map(); // windowId -> info
+  const scanDirs = [];
+  try { scanDirs.push(getPortsDir()); } catch (_) {}
+  // Also include ports dir from main release folder if MCP script invoked from elsewhere
+  try {
+    const baseDirs = [__dirname, path.join(__dirname, '..', 'release', 'mcp')];
+    for (const b of baseDirs) {
+      const pd = path.join(b, 'ports');
+      if (!scanDirs.includes(pd)) scanDirs.push(pd);
+    }
+  } catch (_) {}
+
+  for (const dir of scanDirs) {
+    let files = [];
+    try { files = fs.readdirSync(dir).filter((f) => f.endsWith('.json')); } catch (_) {}
+    for (const f of files) {
+      try {
+        const obj = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8'));
+        if (!obj || !obj.windowId || !obj.port) continue;
+        if (obj.pid && !isPidAlive(Number(obj.pid))) continue;
+        // Dedupe by windowId keeping most recently updated
+        if (!candidates.has(obj.windowId)) candidates.set(obj.windowId, obj);
+        else if (String(obj.updatedAt || '') > String(candidates.get(obj.windowId).updatedAt || '')) candidates.set(obj.windowId, obj);
+      } catch (_) {}
     }
   }
-  return {
-    ok: false,
-    error: '未连接到运行中的「课件工作台」。请先打开「课件工作台.exe」并打开一份课件（或直接对它说"新建一份课件"），再重试 MCP 调用。',
-  };
+
+  // Also fallback probe standard port range for any older instance without registry file
+  const envPort = parseInt(process.env.CW_BRIDGE_PORT || '', 10);
+  const probePorts = [];
+  if (envPort) probePorts.push(envPort);
+  for (let p = 17863; p <= 17878; p++) probePorts.push(p);
+  await Promise.all(probePorts.map(async (port) => {
+    const h = await httpGetJson('http://127.0.0.1:' + port + '/health', 600);
+    if (h && h.ok && h.windowId && !candidates.has(h.windowId)) {
+      candidates.set(h.windowId, { windowId: h.windowId, port: h.port || port, pid: h.pid || 0, title: h.title || '' });
+    }
+  }));
+
+  // Enrich each live window with workbench status (fileName, pageCount, currentPage, isDirty)
+  const wins = [];
+  for (const [wid, info] of candidates.entries()) {
+    const h = await httpGetJson('http://127.0.0.1:' + info.port + '/health', 700);
+    if (!h || !h.ok || h.windowId !== wid) continue; // verify port really belongs to THIS window
+    let st = null;
+    try {
+      const r = await postJson(info.port, '/exec', { tool: 'get_workbench_status', args: {} }, 4000);
+      if (r.okHttp && r.body) st = r.body;
+    } catch (_) {}
+    wins.push({
+      windowId: wid,
+      port: info.port,
+      pid: info.pid || h.pid || null,
+      title: (info.title || h.title || '').replace(/ \[窗口 [^\]]*\]$/, ''),
+      windowTitle: info.title || h.title || '',
+      fileName: st && !st.isHome ? st.fileName : (st && st.isHome ? null : st.fileName || null),
+      isHome: st ? !!st.isHome : null,
+      pageCount: st ? st.pageCount : null,
+      currentPage: st ? st.currentPageIndex : null,
+      isDirty: st ? st.isDirty : null,
+      mcpToolCount: 20,
+    });
+  }
+  wins.sort((a, b) => a.windowId.localeCompare(b.windowId, undefined, { numeric: true }));
+  return wins;
+}
+
+async function resolveBridgeTarget(tool, args) {
+  // Special handling handled outside: list_windows / set_target_window
+  if (boundTargetWindow) {
+    // Verify bound window still alive AND port still belongs to that exact windowId (never hijacked by another process!)
+    const h = await httpGetJson('http://127.0.0.1:' + boundTargetWindow.port + '/health', 1500);
+    if (h && h.ok && h.windowId === boundTargetWindow.windowId) {
+      return { ok: true, port: boundTargetWindow.port, windowId: boundTargetWindow.windowId };
+    }
+    // Re-check via registry in case port changed (window restarted bridge on new port)
+    const wins = await discoverLiveWindows();
+    const found = wins.find((w) => w.windowId === boundTargetWindow.windowId);
+    if (found) {
+      boundTargetWindow.port = found.port;
+      return { ok: true, port: found.port, windowId: found.windowId };
+    }
+    return {
+      ok: false, targetWindowClosed: true, windowId: boundTargetWindow.windowId,
+      error: '你指定的目标窗口（' + boundTargetWindow.windowId + '）已被关闭或不存在。为防止误改其他窗口，已停止所有操作且没有触碰其它窗口！如需继续，请调用 list_windows 查看剩余窗口并重新 set_target_window。',
+    };
+  }
+
+  // Not bound yet: check how many windows are open
+  const wins = await discoverLiveWindows();
+  if (wins.length === 0) {
+    return { ok: false, error: '当前没有运行中的「课件工作台」窗口。请先打开课件工作台（或调用 list_windows 确认），再让智能体操作。' };
+  }
+  if (wins.length > 1) {
+    // STRICT SAFETY: refuse to execute on an arbitrary window when multiple windows exist!
+    return {
+      ok: false, needTargetWindow: true, windowCount: wins.length,
+      windows: wins.map((w) => ({ windowId: w.windowId, fileName: w.fileName, pageCount: w.pageCount, title: w.title })),
+      error: '检测到当前同时打开了 ' + wins.length + ' 个课件工作台窗口。为避免改错工程，我不会自动猜测窗口：请先调用 list_windows 查看详情，向用户确认（或根据用户指定的文件名匹配 windowId）后调用 set_target_window 绑定目标窗口，再执行其他修改。',
+    };
+  }
+  // Only ONE window open -> convenient zero-friction direct connection (auto-bind for consistency)
+  boundTargetWindow = { windowId: wins[0].windowId, port: wins[0].port };
+  return { ok: true, port: wins[0].port, windowId: wins[0].windowId };
 }
 
 // ---------------- Zero-dependency Headless Chromium Engine (CDP via Node WebSocket) ----------------
@@ -482,15 +613,20 @@ async function getIsolatedPageHtml(pageIndex, explicitHtml) {
   let pageCount = 1;
   let selectorInfo = null;
   if (!html) {
-    const whole = await callBridge('get_whole_html', {});
+    const rt = await resolveBridgeTarget('get_whole_html', {});
+    if (!rt.ok) throw new Error(rt.error || '未绑定目标窗口');
+    const r = await postJson(rt.port, '/exec', { tool: 'get_whole_html', args: {}, expectedWindowId: rt.windowId }, 60000);
+    const whole = (r && r.okHttp && r.body) ? r.body : null;
     if (!whole || !whole.ok || typeof whole.html !== 'string') {
       throw new Error((whole && whole.error) || '获取课件 HTML 失败');
     }
     html = whole.html;
   }
-  // Query selector info from workbench if pageIndex specified (or from whole html via light detection)
+  // Query selector info from the same bound window if pageIndex specified
   if (pageIndex) {
-    const st = await callBridge('list_pages', {});
+    const rtL = await resolveBridgeTarget('list_pages', {});
+    let st = null;
+    if (rtL.ok) { const rl = await postJson(rtL.port, '/exec', { tool: 'list_pages', args: {}, expectedWindowId: rtL.windowId }, 30000); if (rl.okHttp) st = rl.body; }
     if (st && st.ok && Array.isArray(st.pages) && st.pages.length) {
       pageCount = st.pages.length;
       // Find what selector group corresponds to page roots by inspecting first page tag+class
@@ -689,19 +825,84 @@ async function handleLiveEval(args) {
 }
 
 async function handleToolCall(name, args) {
+  args = args || {};
+  // Direct headless browser tools (run in MCP server process, do not touch workbench windows unless fetching current HTML)
   if (name === 'capture_screenshot' && (!args.mode || args.mode === 'live')) {
-    return await handleLiveScreenshot(args || {});
+    return await handleLiveScreenshot(args);
   }
   if (name === 'eval_in_live') {
-    return await handleLiveEval(args || {});
+    return await handleLiveEval(args);
   }
-  // All other tools go to the workbench bridge
-  const res = await callBridge(name, args || {});
-  // Special case: capture_screenshot in canvas/window mode returns base64 data stored in _imageBase64 by workbench
+  if (name === 'list_windows') {
+    const wins = await discoverLiveWindows();
+    return {
+      ok: true,
+      count: wins.length,
+      currentBoundWindowId: boundTargetWindow ? boundTargetWindow.windowId : null,
+      windows: wins,
+      hint: wins.length > 1
+        ? '当前有多个窗口。请向用户确认要改哪一个（或根据用户提到的文件名匹配），调用 set_target_window(windowId=...) 绑定后再执行修改操作。'
+        : (wins.length === 1 ? '当前只有 1 个窗口，可直接调用其他工具（会自动连接该唯一窗口）。' : '当前没有打开的窗口。'),
+    };
+  }
+
+  if (name === 'set_target_window') {
+    const wins = await discoverLiveWindows();
+    let target = null;
+    if (args.windowId) target = wins.find((w) => w.windowId === String(args.windowId).trim());
+    else if (args.port) target = wins.find((w) => Number(w.port) === Number(args.port));
+    if (!target) {
+      return { ok: false, error: '未找到指定的目标窗口（windowId=' + (args.windowId || '') + '）。当前存活窗口：' + wins.map((w) => w.windowId + ' (' + (w.fileName || w.title) + ')').join('、'), availableWindows: wins };
+    }
+    boundTargetWindow = { windowId: target.windowId, port: target.port };
+    return {
+      ok: true,
+      boundWindow: target,
+      message: '已成功锁定目标窗口：' + (target.fileName || target.title || target.windowId) + '（windowId=' + target.windowId + '，端口 ' + target.port + '）。后续所有读取与修改只会作用于这一个窗口，绝不会串改其他窗口。',
+    };
+  }
+
+  if (name === 'activate_target_window') {
+    const targetWid = args.windowId || (boundTargetWindow && boundTargetWindow.windowId) || '';
+    if (!targetWid) return { ok: false, error: '尚未绑定目标窗口，请先调用 set_target_window 或传入 windowId 参数。' };
+    const r = await postJson(targetWid === (boundTargetWindow && boundTargetWindow.windowId) ? boundTargetWindow.port : 0, '/exec', { tool: 'activate_window', args: {}, expectedWindowId: targetWid }, 8000);
+    if (r.okHttp && r.body && r.body.ok) return { ok: true, windowId: targetWid, message: '已将目标窗口置顶到前台。' };
+    // Fallback direct route via resolveBridgeTarget with explicit port lookup
+    const wins = await discoverLiveWindows();
+    const w = wins.find((x) => x.windowId === targetWid);
+    if (!w) return { ok: false, error: '目标窗口不存在：' + targetWid };
+    const r2 = await postJson(w.port, '/exec', { tool: 'activate_window', args: {}, expectedWindowId: targetWid }, 8000);
+    if (r2.okHttp && r2.body) return r2.body;
+    return { ok: false, error: '无法激活目标窗口' };
+  }
+
+  // Strict target resolution for ALL normal tools
+  const rt = await resolveBridgeTarget(name, args);
+  if (!rt.ok) return rt;
+
+  // Pass expectedWindowId so C# rejects any accidental mismatch
+  const bridgeBody = { tool: name, args, expectedWindowId: rt.windowId };
+  const r = await postJson(rt.port, '/exec', bridgeBody, 125000);
+  let res;
+  if (!r.okHttp || !r.body) {
+    res = { ok: false, error: '与目标窗口 (' + rt.windowId + ') 通信失败：' + (r.error || '无响应') + '。未对其它窗口执行任何操作。' };
+  } else {
+    res = r.body;
+    // If C# says windowMismatch, surface loudly and clear invalid binding if needed
+    if (res && res.windowMismatch) {
+      return Object.assign({}, res, { ok: false, error: '安全拦截：目标窗口与请求不符，已拒绝执行。请重新调用 list_windows 确认当前窗口。' });
+    }
+  }
+
+  // Special case: open_new_workbench_window handled via postMessage from web side if needed
   if (res && res.ok && res._imageBase64) {
-    const meta = Object.assign({}, res);
+    const meta = Object.assign({}, res, { targetWindowId: rt.windowId });
     delete meta._imageBase64;
     return { ok: true, base64: res._imageBase64, meta };
+  }
+  // Attach target window confirmation into JSON responses so AI always knows which window was touched
+  if (res && typeof res === 'object' && !Array.isArray(res)) {
+    if (res.windowId === undefined) res.targetWindowId = rt.windowId;
   }
   return res;
 }
@@ -728,6 +929,7 @@ process.on('SIGTERM', () => { cleanupEnginesAndExit(); process.exit(0); });
 
 const INSTRUCTIONS = [
   '你已连接到「课件工作台」。你可以像前端工程师一样完整搭建页面、样式与动效特效，并通过截图亲眼自检：',
+  '0. 多窗口安全规则（极其重要）：若用户可能打开了多个工作台窗口，先调用 list_windows 查看所有窗口；当存在 2 个及以上窗口时，系统会拒绝未绑定窗口的修改请求以防串改！你必须根据用户指定的文件名向用户确认或匹配后，调用 set_target_window(windowId) 锁定唯一目标窗口再修改（一旦目标窗口被关闭，操作会报错停下绝不会误改其他窗口）。可用 activate_target_window 让目标窗口置顶给用户确认。',
   '1. 查看现状：get_workbench_status + list_pages（了解页数、批注、当前页）。若工作台未打开文件，可用 manage_page(action="replaceDocument", html=完整HTML) 一步创建整份课件。',
   '2. 搭建与精细修改：局部修改用 edit_page（选择器级 setText/setHtml/insertHtml/setAttr/setStyle/appendStyleTag/appendScript/addClass/remove 等）；整页重构用 update_page_html 或 insert_page；全局 CSS/@keyframes/Google Fonts 用 manage_styles；页面克隆/删除/移动/重排/整份替换用 manage_page；多步修改强烈建议打包进一次 batch(steps=[...])：合并为一次撤销（一次 Ctrl+Z 全回退），任一步出错自动回滚不留半成品。',
   '3. 本地图片内嵌：若页面引用了本地图片路径，完成后调用 inline_local_images 把图片内嵌进 HTML，确保发出去不失效。',
@@ -751,7 +953,7 @@ function handleLine(line) {
       reply({
         protocolVersion: (msg.params && msg.params.protocolVersion) || '2024-11-05',
         capabilities: { tools: {} },
-        serverInfo: { name: 'courseware-workbench', version: '2.0.0' },
+        serverInfo: { name: 'courseware-workbench', version: '2.1.0' },
         instructions: INSTRUCTIONS,
       });
       break;

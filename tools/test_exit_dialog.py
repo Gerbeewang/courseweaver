@@ -6,9 +6,24 @@ import websocket
 EXE = r"E:\workspace\03_项目\01_project\HTML编辑工作台\release\课件工作台.exe"
 ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
 u32 = ctypes.windll.user32
+ptr_test = os.path.join(os.path.dirname(EXE), "cw_data_dir.txt")
+ptr_bak = open(ptr_test, "rb").read() if os.path.exists(ptr_test) else None
+open(ptr_test, "w", encoding="utf-8").write("NONE")
 out_dir = os.path.join(tempfile.gettempdir(), "cw_exit_final_" + str(int(time.time())))
 os.makedirs(out_dir, exist_ok=True)
 passed, failed = [], []
+def _find_hwnd_by_pid(pid):
+    found = []
+    WNDENUM = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+    def cb(h, l):
+        pidv = ctypes.c_ulong(); u32.GetWindowThreadProcessId(ctypes.c_void_p(h), ctypes.byref(pidv))
+        if pidv.value == pid and u32.IsWindowVisible(ctypes.c_void_p(h)):
+            buf = ctypes.create_unicode_buffer(64); u32.GetClassNameW(ctypes.c_void_p(h), buf, 64)
+            if buf.value.startswith("WindowsForms10"): found.append(h)
+        return True
+    u32.EnumWindows(WNDENUM(cb), 0)
+    return found[0] if found else 0
+
 
 def check(name, cond, detail=""):
     (passed if cond else failed).append(name)
@@ -58,7 +73,7 @@ def launch(port):
     rpc("Emulation.setDeviceMetricsOverride", {"width": 1200, "height": 800, "deviceScaleFactor": 1, "mobile": False})
     hwnd = 0
     for _ in range(40):
-        hwnd = u32.FindWindowW(None, "课件工作台")
+        hwnd = _find_hwnd_by_pid(proc.pid) if hwnd == 0 else hwnd
         if hwnd: break
         time.sleep(0.2)
     u32.SetWindowPos(ctypes.c_void_p(hwnd), 0, -2400, 40, 1500, 950, 0x0040)
@@ -178,6 +193,10 @@ try:
 finally:
     kill(p2, prof2)
 
+try:
+    if os.path.exists(ptr_test): os.remove(ptr_test)
+    if ptr_bak is not None: open(ptr_test, "wb").write(ptr_bak)
+except Exception: pass
 print("SHOT_DIR=" + out_dir)
 print(f"\nEXIT FINAL SUMMARY: {len(passed)} passed, {len(failed)} failed.")
 if failed:

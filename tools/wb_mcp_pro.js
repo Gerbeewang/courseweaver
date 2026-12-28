@@ -523,6 +523,15 @@ window.__mcpProExec=async function(tool,args){
   return {ok:true,resolved:resolvedCount,message:'已将 '+resolvedCount+' 处本地图片内嵌为 data URI（导出到任何电脑都能显示）'};
  }
 
+ if(tool==='activate_window'){
+  return await hostReq('activateWindowReq',{},5000) || {ok:true};
+ }
+ if(tool==='open_new_workbench_window'){
+  // Ask C# to spawn a brand-new independent workbench window (optionally opening a specified HTML file path)
+  const r=await hostReq('openNewWindowReq',{filePath:String(args.filePath||'')},10000);
+  return (r&&r.ok)?{ok:true,message:'已打开新的独立工作台窗口（原窗口保持不变）'}:{ok:false,error:(r&&r.error)||'无法打开新窗口'};
+ }
+
  if(tool==='open_preview'){
   if(!model)return {ok:false,error:'工作台当前没有打开课件'};
   const idx=resolveMcpPageIndex(args);

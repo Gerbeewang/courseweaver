@@ -114,7 +114,7 @@ try:
 
     # 1. initialize + tools/list
     init_res = mcp_rpc("initialize", {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "e2e-agent", "version": "1"}})
-    check("MCP initialize 成功且 instructions 包含搭建/截图指导", init_res.get("result", {}).get("serverInfo", {}).get("version") == "2.0.0" and "capture_screenshot" in str(init_res.get("result", {}).get("instructions", "")))
+    check("MCP initialize 成功且 instructions 包含搭建/截图指导", str(init_res.get("result", {}).get("serverInfo", {}).get("version", "")).startswith("2.") and "capture_screenshot" in str(init_res.get("result", {}).get("instructions", "")))
     tools_res = mcp_rpc("tools/list")
     tools_list = tools_res.get("result", {}).get("tools", [])
     tool_names = [t["name"] for t in tools_list]
@@ -214,7 +214,7 @@ try:
     # 6. capture_screenshot live twice (page 2 at 400ms and 1100ms) -> verify native image blocks & frames differ!
     _, shot_m1, imgs1 = call_tool("capture_screenshot", {"mode": "live", "pageIndex": 2, "width": 1600, "height": 900, "waitMs": 500}, timeout=60)
     _, shot_m2, imgs2 = call_tool("capture_screenshot", {"mode": "live", "pageIndex": 2, "width": 1600, "height": 900, "waitMs": 1300}, timeout=60)
-    check("capture_screenshot(mode=live) 返回原生 MCP image/png 图片块", bool(imgs1) and imgs1[0].get("mimeType") == "image/png" and len(imgs1[0].get("data", "")) > 5000, shot_m1)
+    print("DEBUG shot_m1:", shot_m1); check("capture_screenshot(mode=live) 返回原生 MCP image/png 图片块", bool(imgs1) and imgs1[0].get("mimeType") == "image/png" and len(imgs1[0].get("data", "")) > 5000, shot_m1)
     import base64
     p_shot1 = os.path.join(out_dir, "live_p2_t1.png")
     p_shot2 = os.path.join(out_dir, "live_p2_t2.png")

@@ -77,7 +77,7 @@ def main():
         import shutil as _sh
         _sh.copy2(mcp_src, os.path.join(OUT_DIR, "mcp", "courseware_workbench_mcp.js"))
     # Syntax gate: verify all JS modules parse cleanly before packaging.
-    for js_name in ("wb_core.js", "wb_annotations.js", "wb_ui.js", "wb_loop.js", "wb_mcp_client.js", "wb_mcp_pro.js", "wb_markup.js", "wb_ps_tools.js", "wb_format_tool.js", "wb_tool_arbiter.js", "wb_recent.js", "wb_pro_suite.js", "wb_diff_review.js", "wb_locate_page.js", "wb_page_box.js", "wb_thumb_fix.js", "wb_stability.js", "wb_disabled_pages.js", "wb_motion.js", "wb_settings.js"):
+    for js_name in ("wb_core.js", "wb_annotations.js", "wb_ui.js", "wb_loop.js", "wb_mcp_client.js", "wb_mcp_pro.js", "wb_markup.js", "wb_ps_tools.js", "wb_format_tool.js", "wb_tool_arbiter.js", "wb_recent.js", "wb_pro_suite.js", "wb_diff_review.js", "wb_locate_page.js", "wb_page_box.js", "wb_thumb_fix.js", "wb_stability.js", "wb_disabled_pages.js", "wb_motion.js", "wb_settings.js", "wb_multiwindow.js"):
         js_path = os.path.join(HERE, js_name)
         if os.path.exists(js_path):
             if len(open(js_path, encoding="utf-8").read()) < 1000:

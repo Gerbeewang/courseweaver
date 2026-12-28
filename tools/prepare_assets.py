@@ -56,6 +56,7 @@ def build_html():
     wb_disabled_pages = open(os.path.join(OUT_DIR, "wb_disabled_pages.js"), encoding="utf-8").read()
     wb_motion = open(os.path.join(OUT_DIR, "wb_motion.js"), encoding="utf-8").read()
     wb_settings = open(os.path.join(OUT_DIR, "wb_settings.js"), encoding="utf-8").read()
+    wb_multiwindow = open(os.path.join(OUT_DIR, "wb_multiwindow.js"), encoding="utf-8").read()
 
     # 1. Remove external Cloudflare beacon -> 100% offline.
     text, n = re.subn(
@@ -545,7 +546,7 @@ window.doUndo=doUndo;window.doRedo=doRedo;
     text = replace_once(
         text,
         "const initial=JSON.parse($('example').textContent);",
-        esc_js(wb_core) + chr(10) + esc_js(wb_anno) + chr(10) + esc_js(wb_ui) + chr(10) + esc_js(wb_loop) + chr(10) + esc_js(wb_mcp_client) + chr(10) + esc_js(wb_markup) + chr(10) + esc_js(wb_ps_tools) + chr(10) + esc_js(wb_format_tool) + chr(10) + esc_js(wb_tool_arbiter) + chr(10) + esc_js(wb_recent) + chr(10) + esc_js(wb_pro_suite) + chr(10) + esc_js(wb_diff_review) + chr(10) + esc_js(wb_locate_page) + chr(10) + esc_js(wb_page_box) + chr(10) + esc_js(wb_thumb_fix) + chr(10) + esc_js(wb_stability) + chr(10) + esc_js(wb_mcp_pro) + chr(10) + esc_js(wb_disabled_pages) + chr(10) + esc_js(wb_motion) + chr(10) + esc_js(wb_settings) + chr(10) + "const initial=JSON.parse($('example').textContent);",
+        esc_js(wb_core) + chr(10) + esc_js(wb_anno) + chr(10) + esc_js(wb_ui) + chr(10) + esc_js(wb_loop) + chr(10) + esc_js(wb_mcp_client) + chr(10) + esc_js(wb_markup) + chr(10) + esc_js(wb_ps_tools) + chr(10) + esc_js(wb_format_tool) + chr(10) + esc_js(wb_tool_arbiter) + chr(10) + esc_js(wb_recent) + chr(10) + esc_js(wb_pro_suite) + chr(10) + esc_js(wb_diff_review) + chr(10) + esc_js(wb_locate_page) + chr(10) + esc_js(wb_page_box) + chr(10) + esc_js(wb_thumb_fix) + chr(10) + esc_js(wb_stability) + chr(10) + esc_js(wb_mcp_pro) + chr(10) + esc_js(wb_disabled_pages) + chr(10) + esc_js(wb_motion) + chr(10) + esc_js(wb_settings) + chr(10) + esc_js(wb_multiwindow) + chr(10) + "const initial=JSON.parse($('example').textContent);",
     )
 
     # FINAL SAFETY: move preview.srcdoc initialization to right after preview const declaration so late UI code can never block canvas init.

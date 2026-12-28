@@ -11,13 +11,14 @@ using System.Windows.Forms;
 using System.Web.Script.Serialization;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
-[assembly: System.Reflection.AssemblyVersion("1.6.2.0")]
+[assembly: System.Reflection.AssemblyVersion("1.7.0.0")]
 
 internal static class CwDataDir
 {
     private static string _dir = null;
     private static bool _loaded = false;
     private static string _ephemeralProfile = null;
+    private static string _lastOwnedProfile = null;
 
     public static string PointerPath()
     {
@@ -97,24 +98,35 @@ internal static class CwDataDir
         string dataDir = Get();
         if (!string.IsNullOrEmpty(dataDir))
         {
-            string p = Path.Combine(dataDir, "WebView2UserData");
+            string p = Path.Combine(dataDir, "WebView2Profiles", "win_pid" + Process.GetCurrentProcess().Id + "_" + Guid.NewGuid().ToString("N").Substring(0, 6));
             if (!Directory.Exists(p)) Directory.CreateDirectory(p);
+            _lastOwnedProfile = p;
             return p;
         }
         // User chose not to persist data: ephemeral temp profile, deleted when app exits
         _ephemeralProfile = Path.Combine(Path.GetTempPath(), "CW_Profile_Ephemeral_" + Guid.NewGuid().ToString("N"));
+        _lastOwnedProfile = _ephemeralProfile;
         Directory.CreateDirectory(_ephemeralProfile);
         return _ephemeralProfile;
     }
 
     public static void CleanupEphemeral()
     {
+        string target = _lastOwnedProfile ?? _ephemeralProfile;
+        _ephemeralProfile = null; _lastOwnedProfile = null;
+        if (string.IsNullOrEmpty(target) || !Directory.Exists(target)) return;
+        string name = Path.GetFileName(target);
+        if (!name.StartsWith("CW_Profile_Ephemeral_") && !name.StartsWith("win_pid")) return;
+        for (int i = 0; i < 4; i++)
+        {
+            try { Directory.Delete(target, true); return; }
+            catch { System.Threading.Thread.Sleep(150); }
+        }
         try
         {
-            string p = _ephemeralProfile;
-            _ephemeralProfile = null;
-            if (!string.IsNullOrEmpty(p) && Directory.Exists(p) && Path.GetFileName(p).StartsWith("CW_Profile_Ephemeral_"))
-                Directory.Delete(p, true);
+            System.Threading.Tasks.Task.Delay(2500).ContinueWith(delegate {
+                try { if (Directory.Exists(target)) { string n = Path.GetFileName(target); if (n.StartsWith("CW_Profile_Ephemeral_") || n.StartsWith("win_pid")) Directory.Delete(target, true); } } catch { }
+            });
         }
         catch { }
     }
@@ -135,10 +147,10 @@ internal static class Program
     private static System.Threading.Mutex _singleInstanceMutex = null;
 
     [DllImport("user32.dll")]
-    private static extern bool SetForegroundWindow(IntPtr hWnd);
+    internal static extern bool SetForegroundWindow(IntPtr hWnd);
 
     [DllImport("user32.dll")]
-    private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+    internal static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
 
     [STAThread]
     private static void Main(string[] args)
@@ -148,15 +160,17 @@ internal static class Program
         AppDomain.CurrentDomain.AssemblyResolve += ResolveEmbeddedAssembly;
 
         // Single-instance protection: if 课件工作台 is already running, activate its window instead of spawning a conflicting second browser instance.
-        bool createdNew;
-        _singleInstanceMutex = new System.Threading.Mutex(true, "Local_CoursewareWorkbench_SingleInstance_Mutex", out createdNew);
-        if (!createdNew && Environment.GetEnvironmentVariable("CW_ALLOW_MULTI_INSTANCE") != "1")
+        // Multi-window support by default: every EXE launch opens its own window with isolated state and its own MCP port.
+        bool createdNew = true;
+        bool forceSingle = Environment.GetEnvironmentVariable("CW_SINGLE_INSTANCE") == "1";
+        _singleInstanceMutex = new System.Threading.Mutex(false, "Local_CoursewareWorkbench_SingleInstance_Mutex", out createdNew);
+        if (forceSingle && Environment.GetEnvironmentVariable("CW_ALLOW_MULTI_INSTANCE") != "1")
         {
             try
             {
                 foreach (var p in System.Diagnostics.Process.GetProcessesByName("课件工作台"))
                 {
-                    if (p.MainWindowHandle != IntPtr.Zero)
+                    if (p.Id != Process.GetCurrentProcess().Id && p.MainWindowHandle != IntPtr.Zero)
                     {
                         ShowWindow(p.MainWindowHandle, 9); // SW_RESTORE
                         SetForegroundWindow(p.MainWindowHandle);
@@ -332,6 +346,9 @@ internal sealed class MainForm : Form
     private const string VirtualHost = "editor.local";
     private readonly string _webDir;
     private readonly string _initialFile;
+    private string _windowId;
+    private static int _nextWindowSeq = 0;
+    private string _windowRegFile;
     private readonly JavaScriptSerializer _json = new JavaScriptSerializer();
     private WebView2 _webView;
     private string _lastSaveDir;
@@ -361,6 +378,7 @@ internal sealed class MainForm : Form
 
     public MainForm(string webDir, string initialFile)
     {
+        lock (typeof(MainForm)) { _nextWindowSeq++; _windowId = "w" + _nextWindowSeq + "-" + Guid.NewGuid().ToString("N").Substring(0, 4); }
         try { Program.SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch { }
 
         _webDir = webDir;
@@ -488,7 +506,7 @@ internal sealed class MainForm : Form
             {
                 string t = _webView.CoreWebView2.DocumentTitle;
                 if (string.IsNullOrWhiteSpace(t)) t = "课件工作台";
-                Text = t.Contains("课件工作台") ? t : (t + " - 课件工作台");
+                Text = FormatWindowTitle(t);
             };
 
             core.WebMessageReceived += OnWebMessageReceived;
@@ -535,6 +553,7 @@ internal sealed class MainForm : Form
                             _currentSavePath = path;
                             RecordRecentFile(path);
                             OpenContentInWeb(content, Path.GetFileName(path), false, path);
+                            var tmrInit = new Timer(); tmrInit.Interval = 1800; tmrInit.Tick += delegate { tmrInit.Stop(); tmrInit.Dispose(); try { SyncWindowTitleFromDomAsync(); } catch { } }; tmrInit.Start();
                         }
                         catch (Exception ex)
                         {
@@ -546,6 +565,8 @@ internal sealed class MainForm : Form
             core.NavigationCompleted += delegate(object s, CoreWebView2NavigationCompletedEventArgs ev)
             {
                 if (ev.IsSuccess) FlushPendingOpenToWeb();
+                try { if (!_bridgeRunning) StartLocalBridge(17863); } catch { }
+                try { SyncWindowTitleFromDomAsync(); } catch { }
             };
 
             core.Navigate("https://" + VirtualHost + "/app.html?v=" + Assembly.GetExecutingAssembly().GetName().Version.ToString());
@@ -757,6 +778,42 @@ internal sealed class MainForm : Form
                     SendReply(reqId, "{\"ok\":true}");
                 }
                 catch (Exception ex) { SendReply(reqId, "{\"ok\":false,\"error\":\"" + EscapeJsonString(ex.Message) + "\"}"); }
+            }
+            else if (type == "openNewWindowReq")
+            {
+                string reqId = msg.ContainsKey("reqId") ? Convert.ToString(msg["reqId"]) : "";
+                string openPath = msg.ContainsKey("filePath") ? Convert.ToString(msg["filePath"]) : "";
+                try
+                {
+                    string exePath = Process.GetCurrentProcess().MainModule.FileName;
+                    ProcessStartInfo psi = new ProcessStartInfo();
+                    psi.FileName = exePath;
+                    psi.UseShellExecute = false;
+                    psi.Arguments = (!string.IsNullOrEmpty(openPath) && File.Exists(openPath)) ? ("\"" + openPath + "\"") : "";
+                    Process.Start(psi);
+                    SendReply(reqId, "{\"ok\":true}");
+                }
+                catch (Exception ex) { SendReply(reqId, "{\"ok\":false,\"error\":\"" + EscapeJsonString(ex.Message) + "\"}"); }
+            }
+            else if (type == "activateWindowReq")
+            {
+                string reqId = msg.ContainsKey("reqId") ? Convert.ToString(msg["reqId"]) : "";
+                try
+                {
+                    if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+                    Program.ShowWindow(this.Handle, 9);
+                    Program.SetForegroundWindow(this.Handle);
+                    Activate();
+                    SendReply(reqId, "{\"ok\":true}");
+                }
+                catch (Exception ex) { SendReply(reqId, "{\"ok\":false,\"error\":\"" + EscapeJsonString(ex.Message) + "\"}"); }
+            }
+            else if (type == "getWindowIdentityReq")
+            {
+                string reqId = msg.ContainsKey("reqId") ? Convert.ToString(msg["reqId"]) : "";
+                string sn = "1";
+                try { int di = _windowId.IndexOf('-'); if (_windowId.StartsWith("w") && di > 1) sn = _windowId.Substring(1, di - 1); } catch { }
+                SendReply(reqId, "{\"ok\":true,\"windowId\":\"" + EscapeJsonString(_windowId) + "\",\"windowNum\":\"" + EscapeJsonString(sn) + "\",\"port\":" + BridgePort + ",\"pid\":" + Process.GetCurrentProcess().Id + "}");
             }
             else if (type == "getMcpInfo")
             {
@@ -977,7 +1034,7 @@ internal sealed class MainForm : Form
     private static string EscapeJsonString(string s)
     {
         if (s == null) return "";
-        return s.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\r", "\r").Replace("\n", "\n");
+        return s.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\r", "\\r").Replace("\n", "\\n");
     }
 
     private void SendReply(string reqId, string payloadJson)
@@ -1720,7 +1777,7 @@ internal sealed class MainForm : Form
     public bool StartLocalBridge(int preferredPort)
     {
         if (_bridgeRunning) return true;
-        int[] ports = new int[] { preferredPort, 17863, 17864, 17865, 17866, 17867, 17868 };
+        int[] ports = new int[25]; ports[0] = preferredPort; for (int pi = 1; pi < 25; pi++) ports[pi] = 17863 + (pi - 1);
         foreach (int p in ports)
         {
             try
@@ -1734,9 +1791,9 @@ internal sealed class MainForm : Form
                 // Persist port file so MCP server can discover it easily
                 try
                 {
-                    string portFile = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "mcp", "bridge_port.txt");
-                    Directory.CreateDirectory(Path.GetDirectoryName(portFile));
-                    File.WriteAllText(portFile, p.ToString());
+                    WriteWindowRegFile();
+                    string legacyPortFile = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "mcp", "bridge_port.txt");
+                    if (!File.Exists(legacyPortFile)) File.WriteAllText(legacyPortFile, p.ToString(), new UTF8Encoding(false));
                 }
                 catch { }
                 System.Threading.Tasks.Task.Run(new System.Action(AcceptLoop));
@@ -1748,9 +1805,109 @@ internal sealed class MainForm : Form
         return false;
     }
 
+    private string FormatWindowTitle(string docTitle)
+    {
+        string shortNum = "1";
+        try { int di = _windowId.IndexOf('-'); if (_windowId.StartsWith("w") && di > 1) shortNum = _windowId.Substring(1, di - 1); } catch { }
+        string t = string.IsNullOrWhiteSpace(docTitle) ? "" : docTitle.Trim();
+        if (t.Contains(" - 课件工作台")) t = t.Substring(0, t.IndexOf(" - 课件工作台")).Trim();
+        if (t == "课件工作台" || t.Contains("[窗口 ")) t = "";
+        string tag = "[窗口 " + shortNum + "]";
+        string result = t.Length == 0 ? ("课件工作台 " + tag) : (t + " - 课件工作台 " + tag);
+        try { WriteWindowRegFileWithTitle(result); } catch { }
+        return result;
+    }
+
+    // Query DOM #filename to give the WinForms title bar a meaningful name for taskbar/Alt+Tab recognition
+    private async void SyncWindowTitleFromDomAsync()
+    {
+        try
+        {
+            if (_webView == null || _webView.CoreWebView2 == null) return;
+            string raw = await _webView.CoreWebView2.ExecuteScriptAsync("(function(){var fn=document.getElementById('filename');if(fn&&fn.textContent.trim())return fn.textContent.trim();return document.title||''})()");
+            string val = _json.Deserialize<string>(raw) ?? "";
+            string formatted = FormatWindowTitle(val);
+            string captured = formatted;
+            this.BeginInvoke(new Action(delegate { try { Text = captured; WriteWindowRegFileWithTitle(captured); } catch { } }));
+        }
+        catch { }
+    }
+
+    private string _lastFormattedTitle = "";
+    private void WriteWindowRegFile()
+    {
+        try
+        {
+            string title = Text ?? "课件工作台";
+            WriteWindowRegFileWithTitle(title);
+        }
+        catch { }
+    }
+
+    private void WriteWindowRegFileWithTitle(string title)
+    {
+        if (!_bridgeRunning || BridgePort <= 0) return;
+        _lastFormattedTitle = title;
+        string portsDir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "mcp", "ports");
+        if (!Directory.Exists(portsDir)) Directory.CreateDirectory(portsDir);
+        _windowRegFile = Path.Combine(portsDir, _windowId + ".json");
+        var d = new Dictionary<string, object>();
+        d["windowId"] = _windowId;
+        d["pid"] = Process.GetCurrentProcess().Id;
+        d["port"] = BridgePort;
+        d["title"] = title;
+        d["shortTag"] = "窗口 " + shortWinNum();
+        d["updatedAt"] = DateTime.Now.ToString("HH:mm:ss");
+        string tmp = _windowRegFile + ".tmp";
+        File.WriteAllText(tmp, _json.Serialize(d), new UTF8Encoding(false));
+        if (File.Exists(_windowRegFile)) File.Delete(_windowRegFile);
+        File.Move(tmp, _windowRegFile);
+    }
+
+    private string shortWinNum()
+    {
+        try { int di = _windowId.IndexOf('-'); if (_windowId.StartsWith("w") && di > 1) return _windowId.Substring(1, di - 1); } catch { }
+        return "1";
+    }
+
+    private string ListAllLiveWindowRegistryJson()
+    {
+        WriteWindowRegFile();
+        var list = new List<Dictionary<string, object>>();
+        try
+        {
+            string portsDir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "mcp", "ports");
+            if (Directory.Exists(portsDir))
+            {
+                foreach (string f in Directory.GetFiles(portsDir, "*.json"))
+                {
+                    try
+                    {
+                        var d = _json.Deserialize<Dictionary<string, object>>(File.ReadAllText(f, Encoding.UTF8));
+                        if (d == null || !d.ContainsKey("pid")) continue;
+                        int pid = Convert.ToInt32(d["pid"]);
+                        try
+                        {
+                            var pr = Process.GetProcessById(pid);
+                            if (pr.HasExited) throw new Exception("dead");
+                            if (!d.ContainsKey("windowId")) d["windowId"] = Path.GetFileNameWithoutExtension(f);
+                            list.Add(d);
+                        }
+                        catch { try { File.Delete(f); } catch { } }
+                    }
+                    catch { }
+                }
+            }
+        }
+        catch { }
+        return _json.Serialize(list);
+    }
+
     public void StopLocalBridge()
     {
         _bridgeRunning = false;
+        try { if (!string.IsNullOrEmpty(_windowRegFile) && File.Exists(_windowRegFile)) File.Delete(_windowRegFile); } catch { }
+        _windowRegFile = null;
         try { if (_bridgeListener != null) { _bridgeListener.Stop(); _bridgeListener.Close(); } } catch { }
         _bridgeListener = null;
     }
@@ -1782,13 +1939,20 @@ internal sealed class MainForm : Form
         {
             if (path == "health" || path == "ping")
             {
-                responseJson = "{\"ok\":true,\"app\":\"课件工作台\",\"bridge\":true,\"port\":" + BridgePort + "}";
+                responseJson = "{\"ok\":true,\"app\":\"课件工作台\",\"bridge\":true,\"port\":" + BridgePort + ",\"windowId\":\"" + EscapeJsonString(_windowId) + "\",\"pid\":" + Process.GetCurrentProcess().Id + ",\"title\":\"" + EscapeJsonString(string.IsNullOrEmpty(_lastFormattedTitle) ? Text : _lastFormattedTitle) + "\"}";
             }
             else if (path == "exec")
             {
                 var req = _json.Deserialize<Dictionary<string, object>>(body);
                 string tool = req.ContainsKey("tool") ? Convert.ToString(req["tool"]) : "";
                 string argsJson = req.ContainsKey("args") ? _json.Serialize(req["args"]) : "{}";
+                string expectedWinId = req.ContainsKey("expectedWindowId") ? Convert.ToString(req["expectedWindowId"]) : "";
+                if (!string.IsNullOrEmpty(expectedWinId) && !string.Equals(expectedWinId, _windowId, StringComparison.Ordinal))
+                {
+                    string mismatchJson = "{\"ok\":false,\"windowMismatch\":true,\"actualWindowId\":\"" + EscapeJsonString(_windowId) + "\",\"expectedWindowId\":\"" + EscapeJsonString(expectedWinId) + "\",\"error\":\"请求指定的目标窗口与当前窗口不一致，已拒绝执行以防误改。\"}";
+                    try { byte[] mb = Encoding.UTF8.GetBytes(mismatchJson); ctx.Response.StatusCode = 200; ctx.Response.ContentType = "application/json; charset=utf-8"; ctx.Response.OutputStream.Write(mb, 0, mb.Length); ctx.Response.Close(); } catch { }
+                    return;
+                }
                 if (string.IsNullOrEmpty(argsJson)) argsJson = "{}";
 
                 // Dispatch to WebView2 JS on UI thread and await result
@@ -1821,6 +1985,7 @@ internal sealed class MainForm : Form
                 if (completed == tcs.Task)
                 {
                     responseJson = await tcs.Task;
+                    try { WriteWindowRegFile(); } catch { }
                 }
                 else
                 {
