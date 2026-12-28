@@ -38,3 +38,6 @@ release/mcp/bridge_port.txt
 **/bridge_port.txt
 *.bak
 release/*.bak
+
+release/mcp/ports/
+mcp/ports/
