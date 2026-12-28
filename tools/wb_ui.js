@@ -356,6 +356,7 @@
  }catch(_){}
  window.addEventListener('keydown',e=>{
   if(e.key!=='Escape'||e.isComposing)return;
+  if(typeof document!=='undefined'&&document.getElementById('cwExitOverlay'))return; // unified exit dialog handles its own Esc/Enter
   e.preventDefault();e.stopImmediatePropagation();e.stopPropagation();
   escapeOnce();
  },true);

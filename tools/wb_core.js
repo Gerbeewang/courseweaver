@@ -368,3 +368,209 @@ addPage=function(copy=false,anchor=here){
   }catch(e){}
  }
 };
+
+// ===================== Unified Exit Confirmation Dialog (matches workbench UI, never Windows MessageBox) =====================
+(()=>{
+ let __exitBusy=false;
+ function postExit(action){
+  try{if(nativeHost&&nativeHost.available)window.chrome.webview.postMessage({type:'exitDecisionReq',action});}catch(_){}
+ }
+ function removeExitDialog(){
+  const el=document.getElementById('cwExitOverlay');
+  if(el){try{el.close()}catch(_){}el.remove()}
+
+ }
+ function __exitKeyGuard(e){
+  const dlg=document.getElementById('cwExitOverlay');
+  if(!dlg||!dlg.open)return;
+  if(e.key==='Escape'){
+   if(__exitBusy){e.preventDefault();e.stopImmediatePropagation();return}
+   e.preventDefault();e.stopImmediatePropagation();
+   removeExitDialog();
+   postExit('cancel');
+  }else if(e.key==='Enter'&&!__exitBusy){
+   const tag=(e.target&&e.target.tagName)||'';
+   if(tag==='TEXTAREA')return;
+   e.preventDefault();e.stopImmediatePropagation();
+   const mainBtn=document.getElementById('cwExitSaveBtn');
+   if(mainBtn&&!mainBtn.disabled)mainBtn.click();
+  }
+ }
+
+ // Register ONCE at module load so our window-capture handler precedes other modules' Escape interceptors
+ window.addEventListener('keydown',__exitKeyGuard,true);
+ window.__showUnifiedExitDialog=function(){
+  const existing=document.getElementById('cwExitOverlay');
+  if(existing){
+   if(existing.open){try{existing.focus()}catch(_){}return true}
+   existing.remove();
+  }
+  if(__exitBusy)return true;
+
+  // Only prompt when there are genuinely unsaved changes. Otherwise close immediately without annoying user.
+  const dirty=(function(){try{if(typeof window.__desktopIsDirty==='function')return !!window.__desktopIsDirty();return typeof isDirty==='function'?!!isDirty():false}catch(_){return false}})();
+  if(!dirty){postExit('discard');return true}
+
+  // Use dedicated dialog element reusing the native `dialog` class & motion system, with exact theme tokens.
+  const dlg=document.createElement('dialog');
+  dlg.id='cwExitOverlay';
+  dlg.className='cwExitDialog';
+  dlg.setAttribute('aria-labelledby','cwExitTitle');
+
+  const styleId='__cwExitDialogStyles';
+  if(!document.getElementById(styleId)){
+   const st=document.createElement('style');st.id=styleId;
+   st.textContent=[
+    'dialog.cwExitDialog{width:min(450px,calc(100vw - 32px));padding:0!important;border:1px solid #dce8e2!important;border-radius:16px!important;background:#fff;color:#153c33;box-shadow:0 22px 60px rgba(9,45,37,.20),0 4px 14px rgba(9,45,37,.06)!important;overflow:hidden!important}',
+    '.cwExHead{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding:22px 24px 0}',
+    '.cwExTitleRow{display:flex;align-items:center;gap:11px}',
+    '.cwExIcon{width:38px;height:38px;border-radius:11px;background:#fff5e8;color:#d47a16;display:grid;place-items:center;flex:none}',
+    '.cwExTitle{font-size:17px;font-weight:700;color:#123a30;margin:0;letter-spacing:-.01em;line-height:1.35}',
+    '.cwExX{width:28px;height:28px;border-radius:50%;border:1px solid #e3ece7;background:#f4f8f6;color:#58756c;font-size:18px;line-height:1;display:flex;align-items:center;justify-content:center;cursor:pointer;padding:0;flex:none;transition:background .15s}',
+    '.cwExX:hover{background:#e8f2ee;color:#0a6756}',
+    '.cwExX:disabled{opacity:.4;cursor:default}',
+    '.cwExBody{padding:14px 24px 0}',
+    '.cwExSub{font-size:13.5px;color:#4a6a60;line-height:1.65;margin:0}',
+    '.cwExFileCard{margin-top:14px;background:#f5f9f7;border:1px solid #e3efe9;border-radius:10px;padding:11px 13px;display:flex;align-items:center;gap:11px}',
+    '.cwExFileIco{width:30px;height:32px;border-radius:6px;background:#e4f3ec;color:#08755f;display:grid;place-items:center;font-size:9.5px;font-weight:700;letter-spacing:.02em;flex:none}',
+    '.cwExFileInfo{min-width:0;flex:1}',
+    '.cwExFileName{font-size:13.5px;font-weight:650;color:#153c33;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+    '.cwExFileDest{font-size:11.5px;color:#6b887e;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+    '.cwExHint{margin-top:11px;font-size:12px;color:#7c968d;line-height:1.5}',
+    '.cwExWarn{margin-top:10px;font-size:12.5px;color:#b34035;background:#fff3f1;border:1px solid #f6d5d0;border-radius:8px;padding:8px 11px;display:none;line-height:1.45}',
+    '.cwExFoot{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:20px 24px 22px;margin-top:4px}',
+    '.cwExGroup{display:flex;gap:9px;align-items:center}',
+    '.cwExBtn{height:36px;padding:0 15px;border-radius:8px;font-size:13px;font-weight:550;cursor:pointer;border:1px solid #d6e3dd;background:#fff;color:#2f5248;white-space:nowrap;transition:background .15s,border-color .15s,box-shadow .15s;display:inline-flex;align-items:center;justify-content:center;gap:6px}',
+    '.cwExBtn:hover{background:#f4f8f6;border-color:#c4d8cf}',
+    '.cwExBtn:focus-visible{outline:3px solid rgba(10,133,112,.25);outline-offset:1px}',
+    '.cwExBtn:disabled{opacity:.55;cursor:default}',
+    '.cwExBtnDanger{color:#b33f35;border-color:transparent;background:transparent}',
+    '.cwExBtnDanger:hover{background:#fff2f0;border-color:#f4d2cd}',
+    '.cwExBtnMain{background:#096859!important;border-color:#096859!important;color:#fff!important;font-weight:650!important;padding:0 19px!important}',
+    '.cwExBtnMain:hover{background:#075448!important;border-color:#075448!important}',
+    '.cwExSpinner{width:13px;height:13px;border:2px solid rgba(255,255,255,.4);border-top-color:#fff;border-radius:50%;animation:cwExSpin .7s linear infinite;display:none}',
+    '@keyframes cwExSpin{to{transform:rotate(360deg)}}',
+    '.cwExBtnMain.loading .cwExSpinner{display:block}',
+    '.cwExBtnMain.loading .cwExBtnTxt{opacity:.9}'
+   ].join('\n');
+   document.head.appendChild(st);
+  }
+
+  // Determine target destination description
+  let knownPath='';
+  try{knownPath=(typeof knownSavePath==='string')?knownSavePath:''}catch(_){}
+  let fname='未命名.html';
+  try{fname=(typeof filename==='string'&&filename)?filename:'未命名.html'}catch(_){}
+  const shortDir=knownPath?(knownPath.length>46?'…'+knownPath.slice(knownPath.length-43):knownPath):'';
+  const destText=knownPath?('将保存到：'+shortDir):'尚未指定保存位置，点击后让你选择保存位置';
+
+  dlg.innerHTML=[
+   '<div class="cwExHead">',
+    '<div class="cwExTitleRow">',
+     '<div class="cwExIcon"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 9v4"/><path d="M12 17h.01"/><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/></svg></div>',
+     '<h2 class="cwExTitle" id="cwExitTitle">退出前保存修改？</h2>',
+    '</div>',
+    '<button type="button" class="cwExX" id="cwExitX" title="取消并继续编辑 (Esc)" aria-label="关闭">×</button>',
+   '</div>',
+   '<div class="cwExBody">',
+    '<p class="cwExSub">当前课件还有未保存的修改，退出后未保存的内容将丢失。</p>',
+    '<div class="cwExFileCard">',
+     '<div class="cwExFileIco">HTML</div>',
+     '<div class="cwExFileInfo"><div class="cwExFileName" id="cwExFileName"></div><div class="cwExFileDest" id="cwExFileDest"></div></div>',
+    '</div>',
+    '<div class="cwExHint">选择「保存并退出」将按原样保存 HTML 网页（含批注数据，下次打开可继续编辑）。</div>',
+    '<div class="cwExWarn" id="cwExWarn" role="alert"></div>',
+   '</div>',
+   '<div class="cwExFoot">',
+    '<button type="button" class="cwExBtn cwExBtnDanger" id="cwExitDiscardBtn">不保存退出</button>',
+    '<div class="cwExGroup">',
+     '<button type="button" class="cwExBtn" id="cwExitCancelBtn">取消</button>',
+     '<button type="button" class="cwExBtn cwExBtnMain" id="cwExitSaveBtn"><span class="cwExSpinner"></span><span class="cwExBtnTxt">保存并退出</span></button>',
+    '</div>',
+   '</div>'
+  ].join('');
+
+  dlg.querySelector('#cwExFileName').textContent=fname;
+  const destEl=dlg.querySelector('#cwExFileDest');
+  destEl.textContent=destText;
+  if(knownPath)destEl.title=knownPath;
+
+  function cancelExit(){
+   if(__exitBusy)return;
+   removeExitDialog();
+   postExit('cancel');
+  }
+  dlg.querySelector('#cwExitX').onclick=cancelExit;
+  dlg.querySelector('#cwExitCancelBtn').onclick=cancelExit;
+  dlg.addEventListener('cancel',e=>{e.preventDefault();cancelExit()});
+  // Clicking backdrop cancels (standard desktop UX)
+  dlg.addEventListener('click',e=>{
+   if(__exitBusy)return;
+   const r=dlg.getBoundingClientRect();
+   if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)cancelExit();
+  });
+
+  // Close OTHER dialogs if open? Do NOT close user's work; place exit dialog on top layer via showModal (browsers stack modal dialogs cleanly).
+  document.body.appendChild(dlg);
+  dlg.showModal();
+
+
+  // Discard exit
+  dlg.querySelector('#cwExitDiscardBtn').onclick=()=>{
+   if(__exitBusy)return;
+   removeExitDialog();
+   postExit('discard');
+  };
+
+  // Save & exit
+  const saveBtn=dlg.querySelector('#cwExitSaveBtn');
+  saveBtn.onclick=async function(){
+   if(__exitBusy)return;
+   __exitBusy=true;
+   const btns=dlg.querySelectorAll('button');
+   btns.forEach(b=>b.disabled=true);
+   saveBtn.classList.add('loading');
+   saveBtn.querySelector('.cwExBtnTxt').textContent='正在保存…';
+   const warn=dlg.querySelector('#cwExWarn');
+   warn.style.display='none';
+
+   let ok=false,errMsg='';
+   try{
+    if(typeof saveDocument==='function'){
+     ok=await saveDocument(false);
+    }else{
+     errMsg='保存功能尚未就绪';
+    }
+   }catch(err){
+    ok=false;errMsg=(err&&err.message)?err.message:String(err);
+   }
+
+   if(ok){
+    // Saved cleanly -> also flush any pending notes into model synchronously just in case? saveDocument already syncs notes into exported HTML & marks baseline.
+    // Clear dirty flag so no other prompt triggers and close the window immediately.
+    try{savedVer=verNow;changed=serial;}catch(_){}
+    removeExitDialog();
+    postExit('discard');
+    __exitBusy=false;
+    return;
+   }
+
+   // Save failed OR user cancelled Save As -> STAY in app & keep dialog open (never lose work)
+   __exitBusy=false;
+   const btns2=dlg.querySelectorAll('button');
+   btns2.forEach(b=>b.disabled=false);
+   saveBtn.classList.remove('loading');
+   saveBtn.querySelector('.cwExBtnTxt').textContent='保存并退出';
+   if(errMsg){
+    warn.textContent='保存失败：'+errMsg+'（文件未关闭，请重试或选择「不保存退出」）';
+   }else{
+    warn.textContent='已取消保存，文件暂未关闭。如需保存可重新点击「保存并退出」，或按 Esc 返回编辑。';
+   }
+   warn.style.display='block';
+   try{saveBtn.focus()}catch(_){}
+  };
+
+  setTimeout(()=>{try{saveBtn.focus()}catch(_){}},30);
+  return true;
+ };
+})();

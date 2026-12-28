@@ -11,7 +11,7 @@ using System.Windows.Forms;
 using System.Web.Script.Serialization;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
-[assembly: System.Reflection.AssemblyVersion("1.5.6.0")]
+[assembly: System.Reflection.AssemblyVersion("1.5.7.0")]
 
 internal static class Program
 {
@@ -237,7 +237,6 @@ internal sealed class MainForm : Form
     private int _mcpReqSeq = 0;
     private readonly Dictionary<string, System.Threading.Tasks.TaskCompletionSource<string>> _pendingMcpCalls = new Dictionary<string, System.Threading.Tasks.TaskCompletionSource<string>>();
     private bool _forceClose;
-    private bool _closePromptOpen;
     private bool _f11;
     private bool _sessionEnding;
     private string _pendingDownloadKind = "";
@@ -355,6 +354,19 @@ internal sealed class MainForm : Form
             core.Settings.IsZoomControlEnabled = false;
             core.Settings.IsPinchZoomEnabled = false;
             core.Settings.AreDefaultContextMenusEnabled = true;
+
+            // Suppress Chromium's native gray BeforeUnload script dialogs: exit confirmation uses our own unified UI dialog.
+            core.ScriptDialogOpening += delegate(object s, CoreWebView2ScriptDialogOpeningEventArgs ev)
+            {
+                try
+                {
+                    if (ev.Kind == CoreWebView2ScriptDialogKind.Beforeunload || _forceClose)
+                    {
+                        ev.Accept(); // Handle programmatically -> browser native gray dialog is never shown
+                    }
+                }
+                catch { }
+            };
 
             core.DocumentTitleChanged += delegate
             {
@@ -542,6 +554,12 @@ internal sealed class MainForm : Form
             else if (type == "toggleFullscreen")
             {
                 ToggleFullscreen();
+            }
+            else if (type == "exitDecisionReq")
+            {
+                string action = msg.ContainsKey("action") ? Convert.ToString(msg["action"]) : "";
+
+                HandleExitDecision(action);
             }
             else if (type == "watchStart")
             {
@@ -2033,54 +2051,151 @@ internal sealed class MainForm : Form
         return enc.GetString(bytes, skip, bytes.Length - skip);
     }
 
+    private bool _exitApproved;
+
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
-        try { StopWatchingDir(); } catch { }
-        try { StopLocalBridge(); } catch { }
+
         bool userTriggered = e.CloseReason == CloseReason.UserClosing
                           || e.CloseReason == CloseReason.TaskManagerClosing
                           || e.CloseReason == CloseReason.MdiFormClosing;
-        if (_sessionEnding || e.CloseReason == CloseReason.WindowsShutDown)
+        if (_sessionEnding || e.CloseReason == CloseReason.WindowsShutDown || e.CloseReason == CloseReason.ApplicationExitCall)
             userTriggered = false;
 
-        if (!_forceClose && userTriggered && _webView != null && _webView.CoreWebView2 != null)
+        if (!_exitApproved && !_forceClose && userTriggered && _webView != null && _webView.CoreWebView2 != null)
         {
-            // Must cancel synchronously before awaiting any WebView2 async call.
+            // Cancel synchronously; web page shows our unified exit confirmation UI (never Windows MessageBox).
             e.Cancel = true;
             base.OnFormClosing(e);
-            if (!_closePromptOpen) CheckCloseConfirmationAsync();
+            RequestWebExitPrompt();
             return;
         }
+
+        // Exit is truly approved: stop background watchers/bridge only now (never on cancelled close).
+        try { StopWatchingDir(); } catch { }
+        try { StopLocalBridge(); } catch { }
         base.OnFormClosing(e);
     }
 
-    private async void CheckCloseConfirmationAsync()
+    private void RequestWebExitPrompt()
     {
-        _closePromptOpen = true;
-        bool dirty = false;
-        try
+        CoreWebView2 core = _webView != null ? _webView.CoreWebView2 : null;
+        if (core == null)
         {
-            string result = await _webView.CoreWebView2.ExecuteScriptAsync(
-                "(function(){try{return !!(window.__desktopIsDirty && window.__desktopIsDirty())}catch(e){return false}})()");
-            dirty = result == "true";
+            _exitApproved = true;
+            _forceClose = true;
+            Close();
+            return;
         }
-        catch { dirty = false; }
-        _closePromptOpen = false;
 
-        if (IsDisposed) return;
-        if (dirty)
+        // JS itself guarantees single-instance via #cwExitOverlay; never block re-entry on C# side after user pressed Esc.
+        System.Threading.Tasks.Task<string> execTask = core.ExecuteScriptAsync("(function(){if(window.__showUnifiedExitDialog){window.__showUnifiedExitDialog();return 'ok'}return 'no-api'})()");
+        System.Threading.Tasks.Task timeoutTask = System.Threading.Tasks.Task.Delay(3500);
+        System.Threading.Tasks.Task.WhenAny(execTask, timeoutTask).ContinueWith(t =>
         {
-            DialogResult choice = MessageBox.Show(this,
-                "当前网页有尚未保存的修改，直接退出会丢失这些修改。\n\n确定要退出课件工作台吗？\n（如需保留，请点「否」，再按 Ctrl+S 保存。未保存的批注草稿已在本机自动备份，下次打开可恢复。）",
-                "退出课件工作台 - 未保存提醒",
-                MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
-            if (choice != DialogResult.Yes)
+            if (IsDisposed || _exitApproved || _forceClose) return;
+            bool apiRespondedOk = false;
+            try
+            {
+                apiRespondedOk = (t.Result == execTask && execTask.Result != null && execTask.Result.IndexOf("ok") >= 0);
+            }
+            catch { apiRespondedOk = false; }
+
+            if (!apiRespondedOk)
+            {
+                // Either web dialog API not loaded yet or JS busy. If another dialog[open] exists on web side, our request was likely queued — check once more shortly.
+                this.BeginInvoke(new Action(delegate
+                {
+                    if (IsDisposed || _exitApproved || _forceClose) return;
+                    try
+                    {
+                        core.ExecuteScriptAsync("(function(){return !!document.querySelector('dialog[open]')})()").ContinueWith(t2 =>
+                        {
+                            bool anyDlg = true;
+                            try { anyDlg = (t2.Result != null && t2.Result.IndexOf("true") >= 0); } catch { anyDlg = true; }
+                            if (!anyDlg && !IsDisposed && !_exitApproved && !_forceClose)
+                            {
+                                this.BeginInvoke(new Action(delegate
+                                {
+                                    if (!IsDisposed && !_exitApproved && !_forceClose) ShowNativeStyledExitFallback();
+                                }));
+                            }
+                        });
+                    }
+                    catch { }
+                }));
+            }
+        });
+    }
+
+    private void HandleExitDecision(string action)
+    {
+        if (IsDisposed) return;
+        if (action == "cancel")
+        {
+            _exitApproved = false;
+            if (_webView != null) _webView.Focus();
+            return;
+        }
+        if (action == "discard" || action == "force")
+        {
+            _exitApproved = true;
+            _forceClose = true;
+            Close();
+        }
+    }
+
+    // Fallback styled custom WinForms window ONLY for hung-webview case: still white/rounded-feel matching palette (no blue warning icon, clear labels)
+    private void ShowNativeStyledExitFallback()
+    {
+        using (var f = new Form())
+        {
+            f.Text = "退出课件工作台";
+            f.StartPosition = FormStartPosition.CenterParent;
+            f.FormBorderStyle = FormBorderStyle.FixedDialog;
+            f.MaximizeBox = false;
+            f.MinimizeBox = false;
+            f.BackColor = Color.White;
+            f.ForeColor = Color.FromArgb(22, 50, 44);
+            f.Font = new Font("Microsoft YaHei UI", 10F);
+            f.ClientSize = new Size(420, 178);
+
+            var lbl = new Label();
+            lbl.Text = "窗口暂未响应。\n如确认退出，未保存的修改可能丢失；你也可以先取消返回继续等待。";
+            lbl.Location = new Point(24, 22);
+            lbl.Size = new Size(372, 60);
+            f.Controls.Add(lbl);
+
+            var bCancel = new Button();
+            bCancel.Text = "取消";
+            bCancel.Size = new Size(86, 36);
+            bCancel.Location = new Point(312, 122);
+            bCancel.DialogResult = DialogResult.Cancel;
+            f.Controls.Add(bCancel);
+
+            var bForce = new Button();
+            bForce.Text = "仍然退出";
+            bForce.Size = new Size(108, 36);
+            bForce.Location = new Point(194, 122);
+            bForce.BackColor = Color.FromArgb(196, 62, 50);
+            bForce.ForeColor = Color.White;
+            bForce.FlatStyle = FlatStyle.Flat;
+            bForce.FlatAppearance.BorderSize = 0;
+            f.Controls.Add(bForce);
+
+            f.CancelButton = bCancel;
+            bForce.Click += delegate { f.DialogResult = DialogResult.Yes; f.Close(); };
+            if (f.ShowDialog(this) == DialogResult.Yes)
+            {
+                _exitApproved = true;
+                _forceClose = true;
+                Close();
+            }
+            else
             {
                 if (_webView != null) _webView.Focus();
-                return;
             }
         }
-        _forceClose = true;
-        Close();
     }
+
 }
