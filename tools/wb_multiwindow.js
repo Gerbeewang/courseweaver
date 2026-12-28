@@ -50,7 +50,7 @@
    'header #btnNewWindow:hover{background:#f3f7f5!important;color:#173e35!important}',
    'header #btnNewWindow svg.icon{width:16px!important;height:16px!important;display:block!important;flex:none!important}',
    'body.home header #btnNewWindow{display:inline-flex!important}',
-   '#cwWinBadge{font-size:11px;font-weight:600;color:#4b7d70;background:#eef7f3;border:1px solid #d3ebe1;border-radius:6px;padding:4px 7px;cursor:default;flex:none;user-select:none}',
+   '#cwWinBadge{display:inline-flex!important;align-items:center;font-size:11px;font-weight:600;color:#4b7d70;background:#eef7f3;border:1px solid #d3ebe1;border-radius:6px;padding:0 7px!important;height:22px!important;line-height:1;white-space:nowrap;width:auto!important;min-width:0!important;max-width:none!important;cursor:default;flex:none!important;user-select:none;box-sizing:border-box}',
    '#cwWinMenu{position:fixed;z-index:1000002;width:260px;background:#fff;border:1px solid #d6e5de;border-radius:11px;box-shadow:0 12px 34px rgba(12,45,38,.18);padding:6px;display:none;font-family:"Microsoft YaHei",system-ui,sans-serif}',
    '#cwWinMenu.open{display:block}',
    '#cwWinMenu button{display:flex;align-items:flex-start;gap:10px;width:100%;text-align:left;padding:10px 11px;border:0;background:transparent;border-radius:8px;cursor:pointer;color:#173e35;font-size:13px;line-height:1.4}',

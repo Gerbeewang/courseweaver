@@ -57,50 +57,50 @@
   if(document.getElementById('__cwSettingsCss'))return;
   const st=document.createElement('style');st.id='__cwSettingsCss';
   st.textContent=[
-   '#dialog.cwSettingsDlg>#heading{padding:20px 26px 14px!important;margin:0!important;border-bottom:1px solid #edf3f0!important;font-size:18px!important;font-weight:700!important;color:#123b31}',
-   '#dialog.cwSettingsDlg>#content{padding:0!important;margin:0!important}',
-   '#dialog.cwSettingsDlg>#warning{display:none!important}',
-   '#dialog.cwSettingsDlg>#actions{padding:14px 26px;margin:0;background:#fbfcfb;border-top:1px solid #edf3f0;justify-content:flex-end;display:flex;gap:10px}',
-   '#dialog.cwSettingsDlg{padding-bottom:0!important;overflow:hidden!important}',
-   '.cwSetWrap{height:min(520px,calc(88vh - 130px))!important}',
    'header #btnSettings{border-color:transparent!important;background:transparent!important;color:#49665f!important;display:inline-flex!important;align-items:center;justify-content:center;gap:5px;font-size:13px!important;height:36px!important;min-height:36px!important;max-height:36px!important;padding:0 10px!important;border-radius:7px!important;flex:none!important;box-shadow:none!important;margin:0!important;font-weight:400!important}',
    'header #btnSettings:hover{background:#f3f7f5!important;border-color:transparent!important;color:#173e35!important}',
    'header #btnSettings svg.icon{width:16px!important;height:16px!important;min-width:16px!important;max-width:16px!important;display:block!important;stroke-width:1.8}',
    'body.home header #btnSettings{display:inline-flex!important}',
-   'dialog.cwSettingsDlg{width:min(780px,94vw)!important;max-height:88vh!important;padding:0 0 56px 0!important;overflow:hidden!important}',
-   '#dialog.cwSettingsDlg>#heading{padding:18px 24px 12px!important;margin:0!important;border-bottom:1px solid #eef4f1!important;font-size:17px!important}',
-   '#dialog.cwSettingsDlg>#content{padding:0!important;overflow:hidden!important}',
+   // Single source of truth for Settings dialog layout: flex column with 3 non-overlapping regions (heading / body / footer).
+   'dialog.cwSettingsDlg{box-sizing:border-box;width:min(780px,94vw)!important;max-height:88vh!important;padding:0!important;margin:auto!important;overflow:hidden!important;border:1px solid #dce8e2!important;border-radius:14px!important;background:#fff!important}',
+   'dialog.cwSettingsDlg:not([open]){display:none!important}',
+   'dialog.cwSettingsDlg[open]{display:flex!important;flex-direction:column!important}',
+   '#dialog.cwSettingsDlg>#heading{flex:none!important;padding:18px 24px 13px!important;margin:0!important;border-bottom:1px solid #eef4f1!important;font-size:17px!important;font-weight:700!important;color:#123b31;line-height:1.3}',
+   '#dialog.cwSettingsDlg>#content{flex:1 1 auto!important;min-height:0!important;padding:0!important;margin:0!important;overflow:hidden!important;display:flex!important;flex-direction:column!important}',
    '#dialog.cwSettingsDlg>#warning{display:none!important}',
-   '#dialog.cwSettingsDlg>#actions{position:absolute;bottom:0;left:0;right:0;margin:0;padding:12px 24px;background:#fff;border-top:1px solid #eef4f1;justify-content:flex-end}',
-   '#dialog.cwSettingsDlg #dialogCloseX{top:14px!important;right:20px!important}',
-   '.cwSetWrap{display:flex;min-height:380px;height:min(520px,calc(88vh - 132px))!important;max-height:calc(88vh - 132px)!important}',
-   '.cwSetNav{width:196px;flex:none;background:#f6faf8;border-right:1px solid #e4ede8;padding:16px 10px;display:flex;flex-direction:column;gap:4px}',
-   '.cwSetNavBtn{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;text-align:left;padding:10px 12px;border-radius:8px;border:0;background:transparent;color:#2b5449;font-size:13.5px;font-weight:550;cursor:pointer}',
+   '#dialog.cwSettingsDlg>#actions{position:static!important;flex:none!important;left:auto!important;bottom:auto!important;right:auto!important;margin:0!important;padding:13px 24px!important;background:#fbfcfb!important;border-top:1px solid #eef4f1!important;justify-content:flex-end!important;display:flex!important;gap:10px}',
+   '#dialog.cwSettingsDlg #dialogCloseX{top:13px!important;right:18px!important}',
+   '.cwSetWrap{display:flex!important;flex:1 1 auto!important;min-height:0!important;height:min(500px,calc(88vh - 128px))!important;max-height:calc(88vh - 128px)!important;overflow:hidden!important;box-sizing:border-box}',
+   '.cwSetNav{width:196px;flex:none;background:#f6faf8;border-right:1px solid #e4ede8;padding:16px 10px;display:flex;flex-direction:column;gap:4px;overflow-y:auto;box-sizing:border-box}',
+   '.cwSetNavBtn{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;box-sizing:border-box;text-align:left;padding:10px 12px;border-radius:8px;border:0;background:transparent;color:#2b5449;font-size:13.5px;font-weight:550;cursor:pointer;flex:none}',
    '.cwSetNavBtn:hover{background:#eaf4ef}',
    '.cwSetNavBtn.active{background:#dff1e9;color:#076452;font-weight:650}',
    '.cwSetDot{width:7px;height:7px;border-radius:50%;background:#10b981;flex:none}',
    '.cwSetDot.off{background:#cbd5d0}',
-   '.cwSetBody{flex:1;min-width:0;padding:18px 22px;overflow-y:auto;overflow-x:hidden;height:100%;scrollbar-width:thin}',
+   '.cwSetBody{flex:1 1 auto!important;min-width:0;min-height:0;padding:18px 22px 24px!important;overflow-y:auto!important;overflow-x:hidden!important;height:auto!important;scrollbar-width:thin;box-sizing:border-box}',
    '.cwSetSecTitle{font-size:17px;font-weight:700;color:#123b31;margin:0 0 4px}',
    '.cwSetSecSub{font-size:12.5px;color:#638178;margin:0 0 16px;line-height:1.5}',
    '.cwSetCard{background:#fff;border:1px solid #e1ece6;border-radius:11px;padding:12px 14px;margin-bottom:11px}',
-   '.cwSetCardHead{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:8px}',
+   '.cwSetCardHead{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:8px;flex-wrap:wrap}',
    '.cwSetCardTitle{font-size:14px;font-weight:650;color:#163d33;display:flex;align-items:center;gap:8px}',
    '.cwSetPill{font-size:11.5px;padding:3px 9px;border-radius:20px;font-weight:600;display:inline-flex;align-items:center;gap:5px}',
    '.cwSetPill.on{background:#e5f7ef;color:#0a7a5c}',
    '.cwSetPill.off{background:#f1f5f3;color:#6c877e}',
    '.cwSetCodeBox{background:#f6faf8;border:1px solid #dcebe3;border-radius:8px;padding:11px 13px;font:12px/1.5 Consolas,"Courier New",monospace;color:#1d4d3e;white-space:pre-wrap;word-break:break-all;margin-top:8px;height:auto!important;max-height:none!important;overflow:visible!important}',
    '.cwSetBtnRow{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;align-items:center}',
-   '.cwSetBtn{display:inline-flex;align-items:center;justify-content:center;height:33px;padding:0 13px;border-radius:7px;font-size:12.5px;font-weight:550;cursor:pointer;border:1px solid #d5e4dc;background:#fff;color:#245045}',
+   '.cwSetBtn{display:inline-flex;align-items:center;justify-content:center;min-height:33px;padding:0 13px;border-radius:7px;font-size:12.5px;font-weight:550;cursor:pointer;border:1px solid #d5e4dc;background:#fff;color:#245045;box-sizing:border-box}',
    '.cwSetBtn:hover{background:#f2f8f5;border-color:#bcd6ca}',
    '.cwSetBtn.main{background:#096859;border-color:#096859;color:#fff}',
    '.cwSetBtn.main:hover{background:#075548;border-color:#075548}',
    '.cwSetClientRow{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 0;border-top:1px solid #eef4f1}',
    '.cwSetClientRow:first-child{border-top:0;padding-top:2px}',
+   '.cwSetClientRow>div:first-child{flex:1;min-width:0}',
+   '.cwSetClientRow>.cwSetBtn{flex:none;white-space:nowrap}',
    '.cwSetClientName{font-size:13.5px;font-weight:650;color:#163d33}',
-   '.cwSetClientPath{font-size:11px;color:#7b968d;margin-top:3px;word-break:break-all}',
+   '.cwSetClientPath{font-size:11px;color:#7b968d;margin-top:3px;overflow-wrap:anywhere;word-break:break-all}',
+   '.cwSetClientNote{font-size:11px;color:#b4691a;margin-top:3px;line-height:1.45}',
    '.cwSetHintLine{font-size:12px;color:#52766a;margin-top:8px;line-height:1.5}',
-   '.cwSetOkLine{font-size:12px;color:#0a7a5c;margin-top:8px;font-weight:600}',
+   '.cwSetOkLine{font-size:12px;color:#0a7a5c;margin-top:8px;font-weight:600;line-height:1.5;word-break:break-all}',
    '.cwSetToggleRow{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:12px 0;border-bottom:1px solid #eef4f1}',
    '.cwSetToggleRow:last-child{border-bottom:0}',
    '.cwSetToggleInfo strong{display:block;font-size:13.5px;color:#163d33;font-weight:600}',
@@ -109,8 +109,8 @@
    '.cwSwitch::after{content:"";position:absolute;top:3px;left:3px;width:16px;height:16px;border-radius:50%;background:#fff;transition:transform .18s;box-shadow:0 1px 3px rgba(0,0,0,.15)}',
    '.cwSwitch.on{background:#0b8a72}',
    '.cwSwitch.on::after{transform:translateX(18px)}',
-   '.cwPathLine{font-size:11.5px;color:#5f7c72;word-break:break-all;background:#f5f9f7;border-radius:6px;padding:7px 9px;margin-top:6px;font-family:Consolas,monospace}',
-   '@media(max-width:720px){.cwSetWrap{flex-direction:column}.cwSetNav{width:100%;flex-direction:row;overflow-x:auto;border-right:0;border-bottom:1px solid #e4ede8;padding:8px}.cwSetNavBtn{width:auto;white-space:nowrap;padding:8px 11px}.cwSetBody{max-height:none}}'
+   '.cwPathLine{font-size:11.5px;color:#5f7c72;overflow-wrap:anywhere;word-break:break-all;background:#f5f9f7;border:1px solid #e3efe9;border-radius:6px;padding:7px 9px;margin-top:6px;font-family:Consolas,monospace;box-sizing:border-box;width:100%;max-width:100%;line-height:1.5}',
+   '@media(max-width:720px){.cwSetWrap{flex-direction:column}.cwSetNav{width:100%;flex-direction:row;overflow-x:auto;overflow-y:hidden;border-right:0;border-bottom:1px solid #e4ede8;padding:8px}.cwSetNavBtn{width:auto;white-space:nowrap;padding:8px 11px}}'
   ].join('\n');
   document.head.appendChild(st);
  }
@@ -215,7 +215,7 @@
   const clients=Array.isArray(d.clients)?d.clients:[];
   if(!clients.length){
    const hint=document.createElement('div');hint.className='cwSetHintLine';
-   hint.textContent='未自动识别到本机客户端目录（如 ~/.cursor、~/.zcode）。可直接在下方复制 JSON 配置粘贴到你的智能体配置文件中。';
+   hint.textContent='未自动识别到本机客户端目录（支持 WorkBuddy、ZCode、Cursor、Claude Code、Claude Desktop、Codex、CodeBuddy、Gemini 等）。可直接在下方复制 JSON 配置粘贴到你的智能体配置文件中。';
    listWrap.appendChild(hint);
    return;
   }
@@ -223,24 +223,30 @@
    const row=document.createElement('div');row.className='cwSetClientRow';
    const left=document.createElement('div');
    const name=document.createElement('div');name.className='cwSetClientName';
-   name.textContent=c.name+(c.configured?'  ✓ 已接入':'');
-   if(c.configured)name.style.color='#0a7a5c';
+   name.textContent=c.name+(c.configured?(c.needsTrust?'  · 待确认信任':(c.configuredEnabled===false?'  · 已写入（未启用）':'  ✓ 已接入')):'');
+   if(c.configured&&!c.needsTrust&&c.configuredEnabled!==false)name.style.color='#0a7a5c';
    const pathEl=document.createElement('div');pathEl.className='cwSetClientPath';pathEl.textContent=c.configPath||'';
    left.append(name,pathEl);
-   const btn=document.createElement('button');btn.type='button';btn.className='cwSetBtn'+(c.configured?'':' main');
-   btn.textContent=c.configured?'重新写入':'一键接入';
+   if(c.note){
+    const noteEl=document.createElement('div');noteEl.className='cwSetClientNote';noteEl.textContent=c.note;left.appendChild(noteEl);
+   }
+   const isReady=!!(c.configured&&!c.needsTrust&&c.configuredEnabled!==false);
+   const btn=document.createElement('button');btn.type='button';btn.className='cwSetBtn'+(isReady?'':' main');
+   btn.textContent=isReady?'重新写入':'一键接入';
    btn.onclick=async ()=>{
     btn.disabled=true;btn.textContent='正在写入…';
     const r=await hostReq('applyMcpToClientReq',{clientId:c.id},15000);
     btn.disabled=false;
     const msgLine=card1.querySelector('.cwSetOkLine');
     if(r&&r.ok){
-     btn.textContent='已接入 ✓';btn.classList.remove('main');btn.classList.add('');name.textContent=c.name+'  ✓ 已接入';name.style.color='#0a7a5c';
-     if(msgLine){msgLine.style.display='block';msgLine.textContent='已成功写入 '+r.name+' 的配置文件：'+r.path+'（原有配置已自动备份保留）。'+r.hint}
-     try{note('已接入 '+r.name+'，重启 '+r.name+' 即可使用')}catch(_){}
+     btn.textContent='已接入 ✓';btn.classList.remove('main');name.textContent=c.name+'  ✓ 已接入';name.style.color='#0a7a5c';
+     if(msgLine){msgLine.style.display='block';msgLine.style.color='#0a7a5c';msgLine.textContent='已成功写入 '+r.name+'：'+r.path+'（原有配置已自动备份保留）。'+(r.hint||'')}
+     try{note('已接入 '+r.name)}catch(_){}
+     try{btn.scrollIntoView({block:'nearest',behavior:'smooth'})}catch(_){}
     }else{
-     btn.textContent=c.configured?'重新写入':'一键接入';
-     if(msgLine){msgLine.style.display='block';msgLine.style.color='#b34035';msgLine.textContent='写入失败：'+((r&&r.error)||'请使用手动复制配置');setTimeout(()=>{msgLine.style.color='#0a7a5c'},50)}
+     btn.textContent='重新尝试';
+     if(msgLine){msgLine.style.display='block';msgLine.style.color='#b34035';msgLine.textContent='写入失败：'+((r&&r.error)||'请使用下方手动复制配置');setTimeout(()=>{msgLine.style.color='#0a7a5c'},50)}
+     try{msgLine.scrollIntoView({block:'nearest',behavior:'smooth'})}catch(_){}
     }
    };
    row.append(left,btn);

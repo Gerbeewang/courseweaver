@@ -102,8 +102,10 @@ try:
         cur = json.load(open(zcfg, encoding="utf-8"))
         orig_dict = json.loads(z_pre.decode("utf-8")) if z_pre else {}
         servers = cur.get("mcp", {}).get("servers", {})
+        z_cmd = servers.get("courseware-workbench", {}).get("command", "")
         z_ok = ("courseware-workbench" in servers and all(k in cur for k in orig_dict.keys())
-                and servers["courseware-workbench"].get("command") == "node")
+                and os.path.basename(z_cmd).lower() in ("node", "node.exe")
+                and (z_cmd.lower() in ("node", "node.exe") or os.path.isfile(z_cmd.replace("/", os.sep))))
     check("一键接入 ZCode 写入真实读取位置（cli/config.json 的 mcp.servers）且不丢原有配置", z_ok, zr)
     if z_exist and z_pre is not None:
         open(zcfg, "wb").write(z_pre)

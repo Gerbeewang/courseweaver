@@ -11,7 +11,7 @@ using System.Windows.Forms;
 using System.Web.Script.Serialization;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
-[assembly: System.Reflection.AssemblyVersion("1.7.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.7.1.0")]
 
 internal static class CwDataDir
 {
@@ -2507,71 +2507,221 @@ internal sealed class MainForm : Form
         return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "mcp", "courseware_workbench_mcp.js");
     }
 
+    private static string GetWorkBuddyConfigDir()
+    {
+        string wb = Environment.GetEnvironmentVariable("WORKBUDDY_CONFIG_DIR");
+        if (!string.IsNullOrWhiteSpace(wb)) return wb.Trim();
+        string cb = Environment.GetEnvironmentVariable("CODEBUDDY_CONFIG_DIR");
+        if (!string.IsNullOrWhiteSpace(cb)) return cb.Trim();
+        string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        return Path.Combine(home, ".workbuddy");
+    }
+
+    private static string ResolveNodeCommand()
+    {
+        string pathEnv = Environment.GetEnvironmentVariable("PATH") ?? "";
+        foreach (string rawDir in pathEnv.Split(';'))
+        {
+            string d = rawDir.Trim().Trim('"');
+            if (d.Length == 0) continue;
+            try
+            {
+                string exe = Path.Combine(d, "node.exe");
+                if (File.Exists(exe)) return exe.Replace("\\", "/");
+            }
+            catch { }
+        }
+        string[] commonPaths = new string[]
+        {
+            @"C:\Program Files\nodejs\node.exe",
+            @"C:\Program Files (x86)\nodejs\node.exe"
+        };
+        foreach (string p in commonPaths)
+        {
+            try { if (File.Exists(p)) return p.Replace("\\", "/"); } catch { }
+        }
+        return "node";
+    }
+
+    private static string Sha256HexLower(string s)
+    {
+        using (var sha = System.Security.Cryptography.SHA256.Create())
+        {
+            byte[] bytes = sha.ComputeHash(Encoding.UTF8.GetBytes(s));
+            var sb = new StringBuilder(bytes.Length * 2);
+            foreach (byte b in bytes) sb.Append(b.ToString("x2"));
+            return sb.ToString();
+        }
+    }
+
+    // WorkBuddy v5.x trust model: computeTrustConfigHash(transport) = sha256("command|sortedArgs|sortedEnvKeys[|cwd]")
+    // and approval key in mcp-approvals.json = "<hash>::<serverName>" with a numeric timestamp value.
+    private static string WorkBuddyTrustHash(Dictionary<string, object> entry)
+    {
+        string command = entry != null && entry.ContainsKey("command") && entry["command"] != null ? Convert.ToString(entry["command"]) : "";
+        var sortedArgs = new List<string>();
+        if (entry != null && entry.ContainsKey("args") && entry["args"] != null)
+        {
+            var arr = entry["args"] as System.Collections.IEnumerable;
+            if (arr != null) foreach (object a in arr) sortedArgs.Add(Convert.ToString(a));
+        }
+        sortedArgs.Sort(StringComparer.Ordinal);
+        var envKeys = new List<string>();
+        if (entry != null && entry.ContainsKey("env"))
+        {
+            var env = entry["env"] as Dictionary<string, object>;
+            if (env != null) envKeys.AddRange(env.Keys);
+        }
+        envKeys.Sort(StringComparer.Ordinal);
+        string cwd = entry != null && entry.ContainsKey("cwd") && entry["cwd"] != null ? Convert.ToString(entry["cwd"]) : "";
+        string material = command + "|" + string.Join(",", sortedArgs.ToArray()) + "|" + string.Join(",", envKeys.ToArray());
+        if (!string.IsNullOrWhiteSpace(cwd)) material += "|" + cwd;
+        return Sha256HexLower(material);
+    }
+
+    private static Dictionary<string, object> TryParseJsonDict(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return new Dictionary<string, object>();
+        try
+        {
+            var ser = new JavaScriptSerializer();
+            ser.MaxJsonLength = 64 * 1024 * 1024;
+            return ser.DeserializeObject(text) as Dictionary<string, object>;
+        }
+        catch { return null; }
+    }
+
+    private static Dictionary<string, object> GetServersDict(Dictionary<string, object> root, string kind)
+    {
+        if (root == null) return null;
+        if (kind == "zcodeJson")
+        {
+            var mcp = root.ContainsKey("mcp") ? (root["mcp"] as Dictionary<string, object>) : null;
+            return mcp != null && mcp.ContainsKey("servers") ? (mcp["servers"] as Dictionary<string, object>) : null;
+        }
+        return root.ContainsKey("mcpServers") ? (root["mcpServers"] as Dictionary<string, object>) : null;
+    }
+
     private List<Dictionary<string, object>> DetectMcpClients()
     {
         string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         string roaming = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+        string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         var list = new List<Dictionary<string, object>>();
 
-        // ZCode: verified from ZCode app source (mcp-sync): ~/.zcode/cli/config.json -> mcp.servers
+        Action<string, string, string, string, string> add = delegate(string id, string name, string kind, string configPath, string hint)
+        {
+            list.Add(new Dictionary<string, object>
+            {
+                { "id", id }, { "name", name }, { "kind", kind }, { "configPath", configPath }, { "hint", hint }
+            });
+        };
+
+        // WorkBuddy (Tencent) - verified from WorkBuddy 5.13.2 app.asar (UserMcpProvider -> ~/.workbuddy/mcp.json)
+        string wbDir = GetWorkBuddyConfigDir();
+        string wbMcp = Path.Combine(wbDir, "mcp.json");
+        if (Directory.Exists(wbDir) || Directory.Exists(Path.Combine(local, "WorkBuddy")) || File.Exists(wbMcp))
+        {
+            add("workbuddy", "WorkBuddy", "workbuddyJson", wbMcp,
+                "已写入 ~/.workbuddy/mcp.json 并同步完成信任授权（mcp-approvals.json）。若 WorkBuddy 正在运行，请完全退出后重新打开它，新会话即可使用 courseware-workbench 工具。");
+        }
+
+        // ZCode: verified from ZCode app source (zcode.cjs): ~/.zcode/cli/config.json -> mcp.servers
         string zcodeCli = Path.Combine(home, ".zcode", "cli", "config.json");
         if (Directory.Exists(Path.Combine(home, ".zcode")) || File.Exists(zcodeCli))
         {
-            list.Add(new Dictionary<string, object>
-            {
-                { "id", "zcode" }, { "name", "ZCode" }, { "kind", "zcodeJson" },
-                { "configPath", zcodeCli },
-                { "hint", "写入 ~/.zcode/cli/config.json 的 mcp.servers 后，在 ZCode 新开一个会话即可使用" }
-            });
+            add("zcode", "ZCode", "zcodeJson", zcodeCli,
+                "写入 ~/.zcode/cli/config.json 的 mcp.servers 后，在 ZCode 新开一个会话即可使用");
         }
 
         string cursorDir = Path.Combine(home, ".cursor");
-        if (Directory.Exists(cursorDir))
+        if (Directory.Exists(cursorDir) || Directory.Exists(Path.Combine(roaming, "Cursor")))
         {
-            list.Add(new Dictionary<string, object>
-            {
-                { "id", "cursor" }, { "name", "Cursor" }, { "kind", "json" },
-                { "configPath", Path.Combine(cursorDir, "mcp.json") },
-                { "hint", "写入 ~/.cursor/mcp.json 后重启 Cursor 生效" }
-            });
+            add("cursor", "Cursor", "json", Path.Combine(cursorDir, "mcp.json"),
+                "写入 ~/.cursor/mcp.json 后重启 Cursor 生效");
+        }
+
+        string claudeCodeFile = Path.Combine(home, ".claude.json");
+        if (Directory.Exists(Path.Combine(home, ".claude")) || File.Exists(claudeCodeFile))
+        {
+            add("claudeCode", "Claude Code", "json", claudeCodeFile,
+                "写入 ~/.claude.json 的 mcpServers 后，新开 Claude Code 会话生效");
         }
 
         string claudeDir = Path.Combine(roaming, "Claude");
         if (Directory.Exists(claudeDir) || File.Exists(Path.Combine(claudeDir, "claude_desktop_config.json")))
         {
-            list.Add(new Dictionary<string, object>
-            {
-                { "id", "claude" }, { "name", "Claude Desktop" }, { "kind", "json" },
-                { "configPath", Path.Combine(claudeDir, "claude_desktop_config.json") },
-                { "hint", "写入后完全退出（含托盘）并重启 Claude Desktop 生效" }
-            });
+            add("claude", "Claude Desktop", "json", Path.Combine(claudeDir, "claude_desktop_config.json"),
+                "写入后完全退出（含托盘）并重启 Claude Desktop 生效");
         }
 
         string codexDir = Path.Combine(home, ".codex");
         if (Directory.Exists(codexDir) || File.Exists(Path.Combine(codexDir, "config.toml")))
         {
-            list.Add(new Dictionary<string, object>
-            {
-                { "id", "codex" }, { "name", "Codex" }, { "kind", "toml" },
-                { "configPath", Path.Combine(codexDir, "config.toml") },
-                { "hint", "向 config.toml 合并 [mcp_servers.courseware-workbench] 段，重启 Codex 生效" }
-            });
+            add("codex", "Codex", "toml", Path.Combine(codexDir, "config.toml"),
+                "向 config.toml 合并 [mcp_servers.courseware-workbench] 段，重启 Codex 生效");
+        }
+
+        string cbDir = Path.Combine(home, ".codebuddy");
+        if (Directory.Exists(Path.Combine(roaming, "CodeBuddy")) || File.Exists(Path.Combine(cbDir, "mcp.json")))
+        {
+            add("codebuddy", "CodeBuddy", "json", Path.Combine(cbDir, "mcp.json"),
+                "写入 ~/.codebuddy/mcp.json 后重启 CodeBuddy 会话生效");
+        }
+
+        string geminiDir = Path.Combine(home, ".gemini");
+        if (Directory.Exists(geminiDir))
+        {
+            add("gemini", "Gemini / Antigravity", "json", Path.Combine(geminiDir, "config", "mcp_config.json"),
+                "写入 ~/.gemini/config/mcp_config.json 后重启 Gemini / Antigravity 生效");
         }
 
         foreach (var item in list)
         {
             string p = Convert.ToString(item["configPath"]);
+            string kind = Convert.ToString(item["kind"]);
             item["exists"] = File.Exists(p);
             item["configured"] = false;
-            if (File.Exists(p))
+            item["configuredEnabled"] = true;
+            item["needsTrust"] = false;
+            item["note"] = "";
+            if (!File.Exists(p)) continue;
+            try
             {
-                try
+                string txtContent = File.ReadAllText(p, Encoding.UTF8);
+                if (kind == "toml")
                 {
-                    string txt = File.ReadAllText(p, Encoding.UTF8);
-                    if (txt.Contains("courseware-workbench") && txt.Contains("courseware_workbench_mcp.js")) item["configured"] = true;
+                    bool okToml = txtContent.Contains("[mcp_servers.courseware-workbench]") && txtContent.Contains("courseware_workbench_mcp.js");
+                    item["configured"] = okToml;
+                    continue;
                 }
-                catch { }
+                var root = TryParseJsonDict(txtContent);
+                var servers = GetServersDict(root, kind);
+                var entry = servers != null && servers.ContainsKey("courseware-workbench") ? (servers["courseware-workbench"] as Dictionary<string, object>) : null;
+                if (entry == null) continue;
+                bool hasScript = txtContent.Contains("courseware-workbench") && txtContent.Contains("courseware_workbench_mcp.js");
+                item["configured"] = hasScript;
+                bool disabled = entry.ContainsKey("disabled") && entry["disabled"] is bool && (bool)entry["disabled"];
+                item["configuredEnabled"] = !disabled;
+                if (kind == "workbuddyJson" && hasScript)
+                {
+                    string hash = WorkBuddyTrustHash(entry);
+                    string key = hash + "::courseware-workbench";
+                    bool approved = false;
+                    string approvalsFile = Path.Combine(Path.GetDirectoryName(p), "mcp-approvals.json");
+                    if (File.Exists(approvalsFile))
+                    {
+                        var ap = TryParseJsonDict(File.ReadAllText(approvalsFile, Encoding.UTF8));
+                        approved = ap != null && ap.ContainsKey(key) && ap[key] != null && !(ap[key] is string);
+                    }
+                    if (!approved)
+                    {
+                        item["needsTrust"] = true;
+                        item["note"] = "已写入配置，但还缺 WorkBuddy 的信任授权（会显示待确认/不启动），点右侧按钮一键补齐。";
+                    }
+                }
             }
+            catch { }
         }
         return list;
     }
@@ -2579,11 +2729,13 @@ internal sealed class MainForm : Form
     private string BuildAppSettingsInfoJson()
     {
         string mcpScript = GetStableMcpScriptPath();
-        string pretty = "{\n  \"mcpServers\": {\n    \"courseware-workbench\": {\n      \"command\": \"node\",\n      \"args\": [\n        \"" + EscapeJsonString(mcpScript.Replace("\\", "/")) + "\"\n      ]\n    }\n  }\n}";
+        string nodeCmd = ResolveNodeCommand().Replace("\\", "/");
+        string pretty = "{\n  \"mcpServers\": {\n    \"courseware-workbench\": {\n      \"command\": \"" + EscapeJsonString(nodeCmd) + "\",\n      \"args\": [\n        \"" + EscapeJsonString(mcpScript.Replace("\\", "/")) + "\"\n      ]\n    }\n  }\n}";
         var res = new Dictionary<string, object>();
         res["ok"] = true;
         res["serverPath"] = mcpScript;
         res["serverExists"] = File.Exists(mcpScript);
+        res["nodeCommand"] = nodeCmd;
         res["configJson"] = pretty;
         res["clients"] = DetectMcpClients();
         res["bridgeRunning"] = BridgeRunning;
@@ -2591,27 +2743,64 @@ internal sealed class MainForm : Form
         return _json.Serialize(res);
     }
 
+    private static void EnsureMcpServersEntry(Dictionary<string, object> root, string kind, string mcpScript, string nodeCmd)
+    {
+        var entry = new Dictionary<string, object>();
+        entry["command"] = nodeCmd;
+        var args = new List<string>(); args.Add(mcpScript.Replace("\\", "/"));
+        entry["args"] = args;
+
+        if (kind == "zcodeJson")
+        {
+            Dictionary<string, object> mcpObj = root.ContainsKey("mcp") ? (root["mcp"] as Dictionary<string, object>) : null;
+            if (mcpObj == null) { mcpObj = new Dictionary<string, object>(); root["mcp"] = mcpObj; }
+            Dictionary<string, object> serversObj = mcpObj.ContainsKey("servers") ? (mcpObj["servers"] as Dictionary<string, object>) : null;
+            if (serversObj == null) { serversObj = new Dictionary<string, object>(); mcpObj["servers"] = serversObj; }
+            serversObj["courseware-workbench"] = entry;
+        }
+        else
+        {
+            Dictionary<string, object> servers = root.ContainsKey("mcpServers") ? (root["mcpServers"] as Dictionary<string, object>) : null;
+            if (servers == null) { servers = new Dictionary<string, object>(); root["mcpServers"] = servers; }
+            servers["courseware-workbench"] = entry;
+        }
+    }
+
     private string ApplyMcpToClient(string clientId)
     {
         string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         string roaming = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
         string mcpScript = GetStableMcpScriptPath().Replace("\\", "/");
+        string nodeCmd = ResolveNodeCommand();
         string cfgFile = null, kind = "json", displayName = clientId, hint = "";
 
         switch (clientId)
         {
+            case "workbuddy":
+                cfgFile = Path.Combine(GetWorkBuddyConfigDir(), "mcp.json"); kind = "workbuddyJson"; displayName = "WorkBuddy";
+                hint = "已自动完成信任授权。若 WorkBuddy 当前正在运行，请完全退出（含托盘）后重新打开 WorkBuddy，新对话即可使用「courseware-workbench」工具（在连接器/MCP 面板可见）。";
+                break;
             case "zcode":
                 cfgFile = Path.Combine(home, ".zcode", "cli", "config.json"); kind = "zcodeJson"; displayName = "ZCode";
                 hint = "在 ZCode 里新开一个会话（或重启 ZCode）即可使用 courseware-workbench MCP"; break;
             case "cursor":
                 cfgFile = Path.Combine(home, ".cursor", "mcp.json"); displayName = "Cursor";
                 hint = "重启 Cursor 后生效"; break;
+            case "claudeCode":
+                cfgFile = Path.Combine(home, ".claude.json"); displayName = "Claude Code";
+                hint = "新开一个 Claude Code 会话后生效"; break;
             case "claude":
                 cfgFile = Path.Combine(roaming, "Claude", "claude_desktop_config.json"); displayName = "Claude Desktop";
                 hint = "完全退出 Claude Desktop（含托盘）后重新打开生效"; break;
             case "codex":
                 cfgFile = Path.Combine(home, ".codex", "config.toml"); kind = "toml"; displayName = "Codex";
                 hint = "重启 Codex 会话后生效"; break;
+            case "codebuddy":
+                cfgFile = Path.Combine(home, ".codebuddy", "mcp.json"); displayName = "CodeBuddy";
+                hint = "重启 CodeBuddy 会话后生效"; break;
+            case "gemini":
+                cfgFile = Path.Combine(home, ".gemini", "config", "mcp_config.json"); displayName = "Gemini / Antigravity";
+                hint = "重启 Gemini / Antigravity 后生效"; break;
             default:
                 return "{\"ok\":false,\"error\":\"不支持的客户端\"}";
         }
@@ -2619,6 +2808,21 @@ internal sealed class MainForm : Form
         string dir = Path.GetDirectoryName(cfgFile);
         if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
         string origContent = File.Exists(cfgFile) ? File.ReadAllText(cfgFile, Encoding.UTF8) : "";
+
+        Dictionary<string, object> root = null;
+        if (kind != "toml")
+        {
+            if (!string.IsNullOrWhiteSpace(origContent))
+            {
+                root = TryParseJsonDict(origContent);
+                if (root == null)
+                {
+                    return _json.Serialize(new Dictionary<string, object> { { "ok", false }, { "error", "原配置文件不是合法 JSON（如 " + cfgFile + "），为保护原内容未做修改" } });
+                }
+            }
+            else root = new Dictionary<string, object>();
+        }
+
         string backupPath = "";
         if (origContent.Length > 0)
         {
@@ -2626,42 +2830,35 @@ internal sealed class MainForm : Form
             File.WriteAllText(backupPath, origContent, new UTF8Encoding(false));
         }
 
-        if (kind == "json" || kind == "zcodeJson")
+        if (kind == "json" || kind == "zcodeJson" || kind == "workbuddyJson")
         {
-            var root = new Dictionary<string, object>();
-            if (origContent.Trim().Length > 0)
-            {
-                try
-                {
-                    var parsed = _json.DeserializeObject(origContent) as Dictionary<string, object>;
-                    if (parsed != null) root = parsed;
-                }
-                catch
-                {
-                    return _json.Serialize(new Dictionary<string, object> { { "ok", false }, { "error", "原配置文件不是合法 JSON，未做修改" } });
-                }
-            }
-            var entry = new Dictionary<string, object>();
-            entry["command"] = "node";
-            var args = new List<string>(); args.Add(mcpScript);
-            entry["args"] = args;
-
-            if (kind == "zcodeJson")
-            {
-                Dictionary<string, object> mcpObj = root.ContainsKey("mcp") ? (root["mcp"] as Dictionary<string, object>) : null;
-                if (mcpObj == null) { mcpObj = new Dictionary<string, object>(); root["mcp"] = mcpObj; }
-                Dictionary<string, object> serversObj = mcpObj.ContainsKey("servers") ? (mcpObj["servers"] as Dictionary<string, object>) : null;
-                if (serversObj == null) { serversObj = new Dictionary<string, object>(); mcpObj["servers"] = serversObj; }
-                serversObj["courseware-workbench"] = entry;
-            }
-            else
-            {
-                Dictionary<string, object> servers = root.ContainsKey("mcpServers") ? (root["mcpServers"] as Dictionary<string, object>) : null;
-                if (servers == null) { servers = new Dictionary<string, object>(); root["mcpServers"] = servers; }
-                servers["courseware-workbench"] = entry;
-            }
-            string outJson = SerializePrettyJson(root, 0);
+            EnsureMcpServersEntry(root, kind, mcpScript, nodeCmd);
+            string outJson = SerializePrettyJson(root, 0) + "\n";
             using (var sw = new StreamWriter(cfgFile, false, new UTF8Encoding(false))) sw.Write(outJson);
+
+            if (kind == "workbuddyJson")
+            {
+                // Write trust approval so WorkBuddy does not block the server with trust-pending.
+                var servers = GetServersDict(root, kind);
+                var writtenEntry = servers["courseware-workbench"] as Dictionary<string, object>;
+                string trustHash = WorkBuddyTrustHash(writtenEntry) + "::courseware-workbench";
+                long nowMs = (long)(DateTime.UtcNow - new DateTime(1970, 1, 1)).TotalMilliseconds;
+
+                string approvalsPath = Path.Combine(dir, "mcp-approvals.json");
+                var apRoot = new Dictionary<string, object>();
+                if (File.Exists(approvalsPath))
+                {
+                    string apTxt = File.ReadAllText(approvalsPath, Encoding.UTF8);
+                    var parsedAp = TryParseJsonDict(apTxt);
+                    if (parsedAp != null) apRoot = parsedAp;
+                    else
+                    {
+                        File.WriteAllText(approvalsPath + ".cw_backup_" + DateTime.Now.ToString("yyyyMMdd_HHmmss") + ".bak", apTxt, new UTF8Encoding(false));
+                    }
+                }
+                apRoot[trustHash] = nowMs;
+                using (var sw = new StreamWriter(approvalsPath, false, new UTF8Encoding(false))) sw.Write(SerializePrettyJson(apRoot, 0) + "\n");
+            }
         }
         else
         {
@@ -2683,7 +2880,7 @@ internal sealed class MainForm : Form
             while (kept.Count > 0 && string.IsNullOrWhiteSpace(kept[kept.Count - 1])) kept.RemoveAt(kept.Count - 1);
             kept.Add("");
             kept.Add("[mcp_servers.courseware-workbench]");
-            kept.Add("command = \"node\"");
+            kept.Add("command = \"" + nodeCmd.Replace("\\", "/") + "\"");
             kept.Add("args = [\"" + mcpScript + "\"]");
             kept.Add("");
             string outToml = string.Join("\n", kept.ToArray());
