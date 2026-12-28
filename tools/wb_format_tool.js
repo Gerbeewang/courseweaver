@@ -239,8 +239,7 @@
   return null;
  }
 
- let trackedCanvasZoom=1,syntheticWheelInProgress=false;
- setInterval(()=>{try{if(!syntheticWheelInProgress)trackedCanvasZoom=zoom}catch(_){}},80);
+ let syntheticWheelInProgress=false;
 
  function scaleElementFontAndBox(node,factor){
   if(!node)return;
@@ -287,22 +286,14 @@
    }
 
    if(!node){
-    // Cursor is over blank HTML page -> zoom the ENTIRE HTML canvas (native magnify)
-    syntheticWheelInProgress=true;
-    try{if(typeof magnify==='function')magnify(zoom+(e.deltaY<0?0.1:-0.1))}catch(_){}
-    trackedCanvasZoom=zoom;
-    syntheticWheelInProgress=false;
+    // Cursor over blank page area: do NOT intercept -> let native bindCanvas wheel handler call magnify() once cleanly!
     return;
    }
 
-   // Cursor is over a specific text / textbox -> scale font & keep whole-page zoom unchanged
+   // Cursor is over a specific text / textbox -> scale font & stop native wheel from zooming whole page
    if(writing&&typeof finishText==='function')finishText(true);
    const factor=e.deltaY<0?1.08:(1/1.08);
-   syntheticWheelInProgress=true;
    scaleElementFontAndBox(node,factor);
-   try{if(typeof zoom!=='undefined'&&zoom!==trackedCanvasZoom){zoom=trackedCanvasZoom;if(typeof resize==='function')resize()}}catch(_){}
-   syntheticWheelInProgress=false;
-   trackedCanvasZoom=zoom;
   },{capture:true,passive:false});
  }
 

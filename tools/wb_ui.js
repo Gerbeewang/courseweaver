@@ -17,7 +17,13 @@
   '#fields textarea{overflow-y:auto;resize:vertical}',
   '#btnAnimToggle{margin-left:4px;font-size:12px;color:#096859;font-weight:600;flex:none}',
   '#btnAnimToggle.paused{background:#fff5e4;border-color:#f0d29b;color:#9c5b16}',
-  'header{flex-wrap:nowrap!important;overflow:hidden}',
+  'header{flex-wrap:nowrap!important;overflow:hidden;position:relative!important;z-index:60!important;background:#fff!important}',
+  'main{isolation:isolate}',
+  'main>.center{overflow:hidden!important}',
+  '#space{overflow:auto!important;overscroll-behavior:contain;position:relative;isolation:isolate}',
+  '#surface{overflow:hidden!important;isolation:isolate}',
+  '@media(min-width:941px){main>.right{position:relative!important;z-index:30!important;background:#fff!important}}',
+  '#pageMenu{max-height:min(68dvh,540px)!important;overflow-y:auto!important}',
   'header>button:not(#homeBtn){height:36px!important;min-height:36px!important;max-height:36px!important;padding:0 12px!important;font-size:13px!important;font-weight:500!important;gap:6px!important;border-radius:7px!important;display:inline-flex!important;align-items:center!important;justify-content:center!important;white-space:nowrap!important;flex:none!important;line-height:1!important;box-sizing:border-box!important}',
   'header>button:not(#homeBtn) svg.icon{width:16px!important;height:16px!important;min-width:16px!important;max-width:16px!important;max-height:16px!important;flex:none!important;margin:0!important;display:block!important}',
   '#homeBtn strong{font-size:16px!important;white-space:nowrap}',
@@ -301,6 +307,53 @@
   if(marked&&marked.size){marked.clear();drawList()}
  }
  window.__escapeOnce=escapeOnce;
+
+ // ---- 5b. Context menu positioning & close safety (never cover top header, never get stuck open) ----
+ try{
+  const pmEl=$('pageMenu');
+  if(pmEl&&!window.__cwMenuSafeBound){
+   window.__cwMenuSafeBound=true;
+   function repositionPageMenuSafe(){
+    if(!pmEl||pmEl.hidden)return;
+    const hdr=document.querySelector('header');
+    const hdrBottom=hdr?hdr.getBoundingClientRect().bottom:64;
+    const vw=window.innerWidth,vh=window.innerHeight;
+    // Limit height so it fits below header without scrolling off-screen
+    const maxH=Math.max(160,Math.min(540,vh-hdrBottom-20));
+    pmEl.style.maxHeight=Math.round(maxH)+'px';
+    let top=parseFloat(pmEl.style.top);
+    if(!isFinite(top))top=hdrBottom+8;
+    const h=Math.min(pmEl.offsetHeight,maxH);
+    if(top<hdrBottom+6)top=hdrBottom+6;
+    if(top+h>vh-8)top=Math.max(hdrBottom+6,vh-h-8);
+    pmEl.style.top=Math.round(top)+'px';
+    // For narrow-screen bottom-sheet media query where top:auto!important is forced, disable that so header is never covered
+    const cs=getComputedStyle(pmEl);
+    if(cs.bottom!=='auto'&&cs.top==='auto'||pmEl.style.getPropertyPriority('left')==='important'&&window.innerWidth<=520){
+     pmEl.style.setProperty('left',Math.max(8,Math.round((vw-Math.min(360,vw-16))/2))+'px','important');
+     pmEl.style.setProperty('width',Math.min(360,vw-16)+'px','important');
+     pmEl.style.setProperty('right','auto','important');
+     pmEl.style.setProperty('bottom','auto','important');
+     pmEl.style.setProperty('top',Math.round(Math.max(hdrBottom+6,Math.min(top,vh-h-8)))+'px','important');
+    }
+   }
+   const _origPlaceCW=placePageMenu;
+   placePageMenu=function(origin,point){
+    _origPlaceCW.apply(this,arguments);
+    repositionPageMenuSafe();
+    // Re-clamp after async menu item injections (disabled-pages / annotations wrappers insert after origManage returns)
+    [10,40,90].forEach(ms=>setTimeout(repositionPageMenuSafe,ms));
+   };
+   // Safe close even if internal menuOrigin got out of sync
+   window.addEventListener('keydown',e=>{
+    if(e.key==='Escape'&&pmEl&&!pmEl.hidden){
+     // Let original menuKeys handle if bound, else force hide
+     setTimeout(()=>{if(pmEl&&!pmEl.hidden){try{pmEl.hidden=true;$('menuShade').hidden=true;pmEl.replaceChildren();document.querySelector('.left').classList.remove('hasContext');if(typeof listPanel!=='undefined')listPanel.classList.remove('hasContext')}catch(_){}}},30);
+    }
+   },true);
+   window.addEventListener('blur',()=>{try{if(pmEl&&!pmEl.hidden)closePageMenu(false)}catch(_){}});
+  }
+ }catch(_){}
  window.addEventListener('keydown',e=>{
   if(e.key!=='Escape'||e.isComposing)return;
   e.preventDefault();e.stopImmediatePropagation();e.stopPropagation();

@@ -98,10 +98,16 @@ try:
     })()""")
     sx = mInfo['sw'] / max(1, mInfo['cw'])
     sy = mInfo['sh'] / max(1, mInfo['ch'])
-    x0 = mInfo['sl'] + (min(m['l'] for m in mInfo['marks']) - 60) * sx
-    y0 = mInfo['st'] + (min(m['t'] for m in mInfo['marks']) - 60) * sy
-    x1 = mInfo['sl'] + (max(m['r'] for m in mInfo['marks']) + 50) * sx
-    y1 = mInfo['st'] + (max(m['b'] for m in mInfo['marks']) + 50) * sy
+    # marks coords are iframe-internal client coords; convert to top-level viewport coords properly
+    x0 = mInfo['sl'] + (min(m['l'] for m in mInfo['marks']) - 30) * sx
+    y0 = mInfo['st'] + (min(m['t'] for m in mInfo['marks']) - 30) * sy
+    x1 = mInfo['sl'] + (max(m['r'] for m in mInfo['marks']) + 30) * sx
+    y1 = mInfo['st'] + (max(m['b'] for m in mInfo['marks']) + 30) * sy
+    # Keep drag start/end inside iframe rect so events reach canvas iframe
+    x0 = max(mInfo['sl'] + 6, min(x0, mInfo['sl'] + mInfo['sw'] - 6))
+    y0 = max(mInfo['st'] + 6, min(y0, mInfo['st'] + mInfo['sh'] - 6))
+    x1 = max(mInfo['sl'] + 10, min(x1, mInfo['sl'] + mInfo['sw'] - 4))
+    y1 = max(mInfo['st'] + 10, min(y1, mInfo['st'] + mInfo['sh'] - 4))
     def msev(t, x, y, b):
         rpc("Input.dispatchMouseEvent", {"type": t, "x": x, "y": y, "button": "left", "buttons": b, "clickCount": 1})
     msev("mousePressed", x0, y0, 1)
@@ -131,14 +137,14 @@ try:
         pres_content = open(pres_path, encoding="utf-8").read()
         ev(f"window.__desktopOpenContent({json.dumps(pres_content)}, 'presentation.html', false, {json.dumps(pres_path)})")
         time.sleep(5.0)
-        real_st = ev("({cards:document.querySelectorAll('.pageCard').length, pos:document.getElementById('position').textContent, hasRuleSel:!!document.getElementById('cwRuleCompact')&&!!document.getElementById('cwRuleSelect')})")
+        real_st = ev("({cards:document.querySelectorAll('.pageCard').length, pos:document.getElementById('position').textContent, hasRuleSel:!!document.getElementById('kind')&&document.getElementById('kind').textContent.includes('66')})")
         check("你的 66 页课件识别为 66 页且出现分页方式下拉框", real_st and real_st.get("cards") == 66 and real_st.get("hasRuleSel") is True, real_st)
         ev("document.querySelectorAll('.pageCard')[29].click()")
         time.sleep(1.4)
         ok30 = ev("document.getElementById('position').textContent.indexOf('30')>=0")
         check("66 页课件切到第 30 页正常", ok30 is True)
         # Rule dropdown -> body -> undo back to 66
-        ev("""(()=>{document.getElementById('cwRuleCompact').click();const s=document.getElementById('cwRuleSelect');s.value='body';s.dispatchEvent(new Event('change'));return true})()""")
+        ev("""(()=>{document.getElementById('kind').click();const b=Array.from(document.querySelectorAll('#cwRuleDropdownPop button')).find(x=>x.textContent.includes('整份'));if(b)b.click();return true})()""")
         time.sleep(1.5)
         body_cards = ev("document.querySelectorAll('.pageCard').length")
         rpc("Input.dispatchKeyEvent", {"type": "keyDown", "key": "z", "code": "KeyZ", "windowsVirtualKeyCode": 90, "modifiers": 2})

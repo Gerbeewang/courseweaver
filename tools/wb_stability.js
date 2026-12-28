@@ -253,8 +253,11 @@
  // Wrap setupPages so `rule` gets the reproducible selector string
  const origSetupPages=setupPages;
  setupPages=function(out,newRule){
-  const effRule=(out&&out.selector)?out.selector:newRule;
-  return origSetupPages(out,effRule);
+  // Keep rule='auto' when auto-detected; display label is handled by syncKindLabel() after drawList/update
+  const effRule=newRule||'auto';
+  const r=origSetupPages(out,effRule);
+  try{setTimeout(()=>{try{syncKindLabel()}catch(_){}},0)}catch(_){}
+  return r;
  };
 
  // =====================================================================
@@ -392,44 +395,62 @@
   }catch(_){return false}
  }
 
- function fixMirrorCanvas(){
-  runMirrorFix();
+ // Mirror page normalizer: positions current page root at mirror (0,0), hides siblings/toolbars outside it,
+ // and RESTORES any previously touched elements first so styles NEVER accumulate across page switches.
+ let __touchedMirrorEls=new Map(); // Element -> original inline style attribute (null if none)
+ function __restoreMirrorStyles(){
+  for(const [el,origStyle] of __touchedMirrorEls){
+   try{if(el&&el.isConnected){if(origStyle===null)el.removeAttribute('style');else el.setAttribute('style',origStyle)}}catch(_){}
+  }
+  __touchedMirrorEls.clear();
  }
- function runMirrorFix(){
+ function __touchMirror(el,fn){
+  if(!el||el.nodeType!==1)return;
+  if(!__touchedMirrorEls.has(el))__touchedMirrorEls.set(el,el.getAttribute('style'));
+  try{fn(el)}catch(_){}
+ }
+ const MIRROR_CHROME_HIDE='body > header,body > footer,body > nav,body > a.skip,body > .deck-controls,body > .topbar,body > .ctrl,body > dialog';
+ function fixMirrorCanvas(){
   try{
    const scr=document.getElementById('screen');
    const doc=scr&&scr.contentDocument;
    if(!doc||!doc.body||typeof model==='undefined'||!model||!here)return;
+   __restoreMirrorStyles();
    let canvas=null;
    try{canvas=(previewPeers&&previewPeers.get)?previewPeers.get(here):null}catch(_){}
    if(!canvas||!canvas.isConnected)return;
 
-   const cssText='.reveal,.rv,.fragment{opacity:1!important;visibility:visible!important;transform:none!important} aside.notes,.speaker-notes{display:none!important}';
-   let stEl=doc.getElementById('__cwMirrorVisCss');
-   if(!stEl){stEl=doc.createElement('style');stEl.id='__cwMirrorVisCss';(doc.head||doc.documentElement).appendChild(stEl);stEl.textContent=cssText}
-   else if(stEl.textContent!==cssText){stEl.textContent=cssText}
+   let box=(typeof cwNaturalBoxOf==='function')?cwNaturalBoxOf(here):null;
+   let W=box?box.W:0, H=box?box.H:0;
+   if(!(W>0&&H>0)){
+    // Flow page (body-as-page): keep available space width; measure content height once inside refW
+    const space=document.getElementById('space');
+    const availW=space?Math.max(480,space.clientWidth-32):900;
+    W=Math.round(availW);
+    __cwNormalizePageFrame(doc,canvas,W,0);
+    canvas.style.setProperty('height','auto','important');
+    try{
+     const ch=canvas.scrollHeight||canvas.getBoundingClientRect().height||900;
+     H=Math.max(300,Math.min(6000,Math.round(ch)));
+    }catch(_){H=900}
+    try{doc.body.style.setProperty('height',H+'px','important');doc.documentElement.style.setProperty('height',H+'px','important')}catch(_){}
+    canvas.style.setProperty('height',H+'px','important');
+   }else{
+    __cwNormalizePageFrame(doc,canvas,W,H);
+   }
 
-   const disp=canvas.tagName==='SPAN'?'inline-block':'block';
-   if(canvas.style.getPropertyValue('display')!==disp)canvas.style.setProperty('display',disp,'important');
-   if(canvas.style.getPropertyValue('visibility')!=='visible')canvas.style.setProperty('visibility','visible','important');
-   if(canvas.style.getPropertyValue('opacity')!=='1')canvas.style.setProperty('opacity','1','important');
-
-   // Batch layout reads once, then writes (no interleaved style recalc loops)
-   const writes=[];
+   // Preserve model body background when editing whole body
    try{
-    if(doc.body.offsetHeight<100&&canvas.offsetHeight>0)writes.push(()=>doc.body.style.setProperty('min-height',canvas.offsetHeight+'px','important'));
-    const cr=canvas.getBoundingClientRect();
-    const pr=canvas.parentElement?canvas.parentElement.getBoundingClientRect():null;
-    if(pr&&pr.width&&(cr.right<pr.left-10||cr.left>pr.right+10))writes.push(()=>canvas.style.setProperty('transform','none','important'));
+    if(here===model.body&&model.body.style&&model.body.style.background){
+     canvas.style.setProperty('background',model.body.style.background,'important');
+    }
    }catch(_){}
-   for(const w of writes){try{w()}catch(_){}}
 
-   // Assets resolve only after browser paint via timeout (not competing with switch frame)
+   // Image resolution non-blocking
    clearTimeout(window.__cwAssetResolveTimer);
-   window.__cwAssetResolveTimer=setTimeout(()=>{try{if(canvas.isConnected)resolveAssetsInDocAsync(doc,canvas)}catch(_){}},120);
+   window.__cwAssetResolveTimer=setTimeout(()=>{try{if(canvas.isConnected)resolveAssetsInDocAsync(doc,canvas)}catch(_){}},200);
   }catch(e){}
  }
-
  // Asset cache in JS memory (data URIs) with in-flight request coalescing
  const assetDataUriCache=new Map();
  const inflightAssets=new Map();
@@ -530,10 +551,12 @@
  // Hook render so every canvas render applies visibility & resolves images
  const origRenderStab=render;
  render=function(){
+  try{__restoreMirrorStyles()}catch(_){}
   const r=origRenderStab.apply(this,arguments);
   try{
    ensureUniquePageUids();
    fixMirrorCanvas();
+   resize();
   }catch(_){}
   return r;
  };
@@ -719,25 +742,69 @@
  // =====================================================================
  function mountPaginationSwitcher(){
   const kindEl=document.getElementById('kind');
-  if(!kindEl||document.getElementById('cwRuleSelect')||document.getElementById('cwRuleCompact'))return;
-  if(typeof model==='undefined'||!model)return;
-  kindEl.style.display='none';
+  if(!kindEl)return;
+  // Clean up old versions' buttons so nothing stale remains
+  const oldBtn=document.getElementById('cwRuleCompact');
+  if(oldBtn)oldBtn.remove();
+  const oldSel=document.getElementById('cwRuleSelect');
+  if(oldSel)oldSel.remove();
 
-  // Compact line: shows page count + rule summary; clicking expands selector; selecting or clicking outside collapses back
-  const compactBtn=document.createElement('button');
-  compactBtn.type='button';compactBtn.id='cwRuleCompact';
-  compactBtn.title='分页方式：系统已自动识别。觉得页数不对时点击这里调整（可 Ctrl+Z 撤销）';
-  compactBtn.style.cssText='display:flex;align-items:center;justify-content:space-between;width:100%;font-size:11.5px;padding:4px 8px;border-radius:6px;border:1px solid transparent;background:transparent;color:#59776e;cursor:pointer;margin-top:4px;text-align:left';
-  const syncText=()=>{
-   const n=(typeof roots!=='undefined'&&roots)?roots.length:0;
-   const rVal=(typeof rule!=='undefined')?rule:'auto';
-   compactBtn.innerHTML='<span>共 <b style="font-weight:600;color:#2d5e50">'+n+'</b> 页 · '+(rVal==='auto'?'自动分页':(rVal==='body'?'整份1页':'已指定规则'))+'</span><span style="font-size:10px;color:#7b968d;margin-left:4px">修改 ▾</span>';
-  };
-  syncText();
+  // Ensure original bottom order inside .left: [pages (flex:1)] -> [.movebar (↑↓设置分页)] -> [#kind (bottom small line)]
+  const leftEl=kindEl.parentElement;
+  const movebar=leftEl?leftEl.querySelector('.movebar'):null;
+  if(movebar&&movebar.nextElementSibling!==kindEl)movebar.after(kindEl);
 
-  const sel=document.createElement('select');
-  sel.id='cwRuleSelect';
-  sel.style.cssText='display:none;width:100%;font-size:11.5px;padding:4px 6px;border-radius:6px;border:1px solid #c9e2d6;background:#fff;color:#275148;margin-top:4px';
+  // Restore original bottom styling of #kind: compact, non-growing, centered small line at the very bottom
+  kindEl.style.removeProperty('display');
+  kindEl.style.cssText='display:block!important;flex:none!important;width:100%;height:24px;line-height:24px;padding:0 4px;font-size:11.5px;color:#53766d;text-align:center;cursor:pointer;border-radius:5px;user-select:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis';
+  if(kindEl.dataset.cwBound!=='1'){
+   kindEl.dataset.cwBound='1';
+   kindEl.title='当前分页方式（点击调整，可 Ctrl+Z 撤销）';
+   kindEl.onclick=e=>{
+    e.stopPropagation();
+    toggleRuleDropdown();
+   };
+  }
+  syncKindLabel();
+ }
+
+ function ruleLabelText(rVal){
+  if(rVal==='auto'||!rVal)return '自动分页';
+  if(rVal==='body')return '整份 1 页';
+  const map={section:'按 section','.slide':'按 .slide','.page':'按 .page','[data-slide]':'按 data-slide','article':'按 article'};
+  if(map[rVal])return map[rVal]+' 分页';
+  return '指定规则分页';
+ }
+ function syncKindLabel(){
+  const kindEl=document.getElementById('kind');
+  if(!kindEl||typeof model==='undefined'||!model)return;
+  const n=(typeof roots!=='undefined'&&roots)?roots.length:0;
+  const rVal=(typeof rule!=='undefined')?rule:'auto';
+  const txt=ruleLabelText(rVal)+' · '+n+' 页';
+  if(kindEl.textContent!==txt){
+   kindEl.textContent=txt;
+  }
+ }
+
+ function closeRuleDropdown(){
+  const pop=document.getElementById('cwRuleDropdownPop');
+  if(pop)pop.remove();
+  document.removeEventListener('pointerdown',__rulePopOutside,true);
+  document.removeEventListener('keydown',__rulePopKey,true);
+ }
+ function __rulePopOutside(e){
+  const pop=document.getElementById('cwRuleDropdownPop');
+  if(pop&&!pop.contains(e.target)&&e.target!==document.getElementById('kind'))closeRuleDropdown();
+ }
+ function __rulePopKey(e){
+  if(e.key==='Escape'){e.stopPropagation();closeRuleDropdown()}
+ }
+
+ function toggleRuleDropdown(){
+  if(document.getElementById('cwRuleDropdownPop')){closeRuleDropdown();return}
+  const kindEl=document.getElementById('kind');
+  if(!kindEl)return;
+  const cur=typeof rule!=='undefined'?(rule||'auto'):'auto';
   const opts=[
    ['auto','自动识别（推荐）'],
    ['body','整份文档作为 1 页'],
@@ -747,52 +814,61 @@
    ['[data-slide]','按 data-slide 属性'],
    ['article','按 article 标签分页']
   ];
-  opts.forEach(([v,t])=>{const o=document.createElement('option');o.value=v;o.textContent=t;sel.appendChild(o)});
-  sel.value=(typeof rule!=='undefined')?(rule||'auto'):'auto';
-  if(!Array.from(sel.options).some(o=>o.value===sel.value)){
-   const cur=(typeof rule!=='undefined')?rule:'auto';
-   const o=document.createElement('option');o.value=cur;o.textContent='当前识别：'+String(cur).slice(0,20);sel.appendChild(o);sel.value=cur;
-  }
-
-  const collapse=()=>{sel.style.display='none';compactBtn.style.display='flex';syncText()};
-  compactBtn.onclick=e=>{
-   e.stopPropagation();
-   const openNow=sel.style.display!=='none';
-   if(openNow){collapse()}
-   else{compactBtn.style.display='none';sel.style.display='block';try{sel.focus()}catch(_){}}
-  };
-  sel.onchange=e=>{
-   e.stopPropagation();
-   const next=sel.value;
-   collapse();
-   try{applyPaginationRuleChange(next)}catch(err){note('切换分页失败：'+(err.message||err))}
-  };
-  sel.addEventListener('blur',()=>setTimeout(collapse,120));
-  document.addEventListener('click',e=>{
-   if(sel.style.display==='block'&&!sel.contains(e.target)&&!compactBtn.contains(e.target))collapse();
-  },false);
-
-  kindEl.parentNode.insertBefore(compactBtn,kindEl.nextSibling);
-  kindEl.parentNode.insertBefore(sel,compactBtn.nextSibling);
+  const pop=document.createElement('div');
+  pop.id='cwRuleDropdownPop';
+  pop.style.cssText='position:fixed;z-index:1500;background:#fff;border:1px solid #cfe3da;border-radius:10px;box-shadow:0 10px 30px rgba(12,45,38,.18);padding:5px;width:218px;font:12.5px/1.4 "Microsoft YaHei",system-ui,sans-serif;color:#203b34';
+  opts.forEach(([v,t])=>{
+   const b=document.createElement('button');
+   b.type='button';
+   b.style.cssText='display:flex;align-items:center;justify-content:space-between;width:100%;border:0;background:'+(v===cur?'#eaf6f0':'transparent')+';color:'+(v===cur?'#086a56':'#203b34')+';padding:8px 10px;border-radius:6px;cursor:pointer;text-align:left;font-size:12.5px';
+   b.textContent=t;
+   if(v===cur){const ck=document.createElement('span');ck.textContent='✓';b.appendChild(ck)}
+   b.onmouseenter=()=>{if(v!==cur)b.style.background='#f2f8f5'};
+   b.onmouseleave=()=>{if(v!==cur)b.style.background='transparent'};
+   b.onclick=e=>{
+    e.stopPropagation();
+    closeRuleDropdown();
+    try{applyPaginationRuleChange(v)}catch(err){note('切换分页失败：'+(err.message||err))}
+   };
+   pop.appendChild(b);
+  });
+  document.body.appendChild(pop);
+  const r=kindEl.getBoundingClientRect(), pr=pop.getBoundingClientRect();
+  let left=Math.max(8,Math.min(Math.round(r.left),window.innerWidth-pr.width-8));
+  let top=Math.round(r.top-pr.height-6);
+  if(top<70)top=Math.min(window.innerHeight-pr.height-8,Math.round(r.bottom+6));
+  pop.style.left=left+'px';
+  pop.style.top=top+'px';
+  setTimeout(()=>{document.addEventListener('pointerdown',__rulePopOutside,true);document.addEventListener('keydown',__rulePopKey,true)},0);
  }
+
  const origSetupPagesForUi=setupPages;
  setupPages=function(out,newRule){
   const r=origSetupPagesForUi.apply(this,arguments);
-  setTimeout(()=>{
-   const sel=document.getElementById('cwRuleSelect');
-   if(sel){
-    const cur=typeof rule!=='undefined'?rule:'auto';
-    let opt=sel.querySelector('option[value="__custom_cur"]');
-    if(opt)opt.remove();
-    if(!Array.from(sel.options).some(o=>o.value===cur)){
-     const o=document.createElement('option');o.value=cur;o.textContent='当前识别：'+String(cur).slice(0,24);o.setAttribute('value',cur);o.id='__optCustomRule';sel.appendChild(o);
-    }
-    try{sel.value=cur}catch(_){}
-   }
-  },20);
+  setTimeout(syncKindLabel,0);
   return r;
  };
- setInterval(mountPaginationSwitcher,1500);
+ // Keep bottom label & #count in lockstep on EVERY list redraw or header update (never stale 3 页 vs 2 页)
+ if(typeof drawList==='function'&&!window.__kindSyncDrawHooked){
+  window.__kindSyncDrawHooked=true;
+  const _origDrawListKind=drawList;
+  drawList=function(){
+   const r=_origDrawListKind.apply(this,arguments);
+   try{syncKindLabel()}catch(_){}
+   return r;
+  };
+ }
+ if(typeof update==='function'&&!window.__kindSyncUpdHooked){
+  window.__kindSyncUpdHooked=true;
+  const _origUpdateKind=update;
+  update=function(){
+   const r=_origUpdateKind.apply(this,arguments);
+   try{syncKindLabel()}catch(_){}
+   return r;
+  };
+ }
+ mountPaginationSwitcher();
+ setInterval(mountPaginationSwitcher,2000);
 
  // Clean, lightweight pagination dialog (replaces legacy pagination() with CSS-selector jargon; zero HTML snapshot overhead)
  pagination=function(){
@@ -823,6 +899,8 @@
   past.push({kind:'rule',label:'切换分页方式',oldRule, newRule:next, oldHereUid,newHereUid:(here&&here.getAttribute)?(here.getAttribute('data-wb-uid')||''):'',oldHereIdx:Math.max(0,oldHereIdx),newHereIdx:Math.max(0,oldHereIdx),vBefore:verNow-1,vAfter:verNow,savedVerBefore:savedVer,savedVerAfter:savedVer});
   if(past.length>150)past.shift();
   try{update()}catch(_){}
+  try{syncKindLabel()}catch(_){}
+  try{const k=$('kind');if(k){const cur=rule||'auto';k.title='当前分页方式：'+cur+'（点击调整，可 Ctrl+Z 撤销）'}}catch(_){}
   note('已切换分页方式，当前共 '+roots.length+' 页（按 Ctrl+Z 可撤销）');
  }
 

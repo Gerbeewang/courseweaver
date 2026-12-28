@@ -49,6 +49,7 @@ def build_html():
     wb_pro_suite = open(os.path.join(OUT_DIR, "wb_pro_suite.js"), encoding="utf-8").read()
     wb_diff_review = open(os.path.join(OUT_DIR, "wb_diff_review.js"), encoding="utf-8").read()
     wb_locate_page = open(os.path.join(OUT_DIR, "wb_locate_page.js"), encoding="utf-8").read()
+    wb_page_box = open(os.path.join(OUT_DIR, "wb_page_box.js"), encoding="utf-8").read()
     wb_thumb_fix = open(os.path.join(OUT_DIR, "wb_thumb_fix.js"), encoding="utf-8").read()
     wb_stability = open(os.path.join(OUT_DIR, "wb_stability.js"), encoding="utf-8").read()
     wb_disabled_pages = open(os.path.join(OUT_DIR, "wb_disabled_pages.js"), encoding="utf-8").read()
@@ -122,6 +123,10 @@ def build_html():
         "node.removeAttribute('id');node.removeAttribute('aria-current');",
         "node.removeAttribute('id');node.removeAttribute('data-wb-uid');node.removeAttribute('data-ai-task');node.removeAttribute('data-ai-generate');node.removeAttribute('data-wb-disabled');node.removeAttribute('data-ai-target-note');node.removeAttribute('aria-current');",
     )
+
+    # Disable legacy #kind text write in setupPages (wb_stability.js syncKindLabel owns #kind label in lockstep with #count)
+    if "$('kind').textContent='分页方式　'+out.mode;" in text:
+        text = text.replace("$('kind').textContent='分页方式　'+out.mode;", "/*origKindWriteDisabled*/", 1)
 
     # 6. setupPages must NOT wipe undo stacks past/future.
     text = replace_once(
@@ -408,22 +413,26 @@ function travel(from,to,undo){
   const targetRule=undo?step.oldRule:step.newRule;
   const targetUid=undo?step.oldHereUid:step.newHereUid;
   const targetIdx=undo?step.oldHereIdx:step.newHereIdx;
+  const savedPast=past.slice(),savedFuture=future.slice();
   try{
    finishText(true);
    histLocked=true;
    const out=detect(model,targetRule||'auto');
-   roots=out.list;here=roots[0]||model.body;selected=null;
-   let targetNode=null;
-   if(targetUid)targetNode=roots.find(n=>n.getAttribute&&n.getAttribute('data-wb-uid')===targetUid);
-   if(!targetNode&&typeof targetIdx==='number'&&targetIdx>=0)targetNode=roots[Math.min(targetIdx,roots.length-1)];
-   if(targetNode)here=targetNode;
-   rule=targetRule||'auto';
+   // Use the real setupPages pipeline so inspectDocument(), cardMap, kind label & layout stay 100% consistent
+   setupPages(out,targetRule||'auto');
   }finally{histLocked=false}
+  // setupPages resets past/future & sets here=roots[0]; restore stack and reselect original target page
+  past=savedPast;future=savedFuture;
+  let targetNode=null;
+  if(targetUid)targetNode=roots.find(n=>n.getAttribute&&n.getAttribute('data-wb-uid')===targetUid);
+  if(!targetNode&&typeof targetIdx==='number'&&targetIdx>=0)targetNode=roots[Math.min(targetIdx,roots.length-1)];
+  if(targetNode)here=targetNode;
+  rule=targetRule||'auto';
   verNow=undo?step.vBefore:step.vAfter;changed=verNow;
   if(undo&&step.savedVerBefore!==undefined)savedVer=step.savedVerBefore;
   if(!undo&&step.savedVerAfter!==undefined)savedVer=step.savedVerAfter;
   try{inspect(null)}catch(_){}
-  resetList();render(false,true);drawList(true);update();
+  drawList(true);render(false,true);update();
   return;
  }
  if(step.kind==='custom'){
@@ -506,7 +515,7 @@ window.doUndo=doUndo;window.doRedo=doRedo;
     text = replace_once(
         text,
         "const initial=JSON.parse($('example').textContent);",
-        esc_js(wb_core) + chr(10) + esc_js(wb_anno) + chr(10) + esc_js(wb_ui) + chr(10) + esc_js(wb_loop) + chr(10) + esc_js(wb_mcp_client) + chr(10) + esc_js(wb_markup) + chr(10) + esc_js(wb_ps_tools) + chr(10) + esc_js(wb_format_tool) + chr(10) + esc_js(wb_tool_arbiter) + chr(10) + esc_js(wb_recent) + chr(10) + esc_js(wb_pro_suite) + chr(10) + esc_js(wb_diff_review) + chr(10) + esc_js(wb_locate_page) + chr(10) + esc_js(wb_thumb_fix) + chr(10) + esc_js(wb_stability) + chr(10) + esc_js(wb_disabled_pages) + chr(10) + esc_js(wb_motion) + chr(10) + "const initial=JSON.parse($('example').textContent);",
+        esc_js(wb_core) + chr(10) + esc_js(wb_anno) + chr(10) + esc_js(wb_ui) + chr(10) + esc_js(wb_loop) + chr(10) + esc_js(wb_mcp_client) + chr(10) + esc_js(wb_markup) + chr(10) + esc_js(wb_ps_tools) + chr(10) + esc_js(wb_format_tool) + chr(10) + esc_js(wb_tool_arbiter) + chr(10) + esc_js(wb_recent) + chr(10) + esc_js(wb_pro_suite) + chr(10) + esc_js(wb_diff_review) + chr(10) + esc_js(wb_locate_page) + chr(10) + esc_js(wb_page_box) + chr(10) + esc_js(wb_thumb_fix) + chr(10) + esc_js(wb_stability) + chr(10) + esc_js(wb_disabled_pages) + chr(10) + esc_js(wb_motion) + chr(10) + "const initial=JSON.parse($('example').textContent);",
     )
 
     # FINAL SAFETY: move preview.srcdoc initialization to right after preview const declaration so late UI code can never block canvas init.
@@ -542,91 +551,91 @@ function magnify(v){
  zoom=Math.max(.4,Math.min(4,Math.round(v*10)/10));resize();
  box.scrollLeft=x*box.scrollWidth-box.clientWidth/2;box.scrollTop=y*box.scrollHeight-box.clientHeight/2
 }"""
-    new_resize_block = """let __sizeMemo={key:'',val:null},__sizeRaf=0;
-function naturalPageBox(){
- const box=$('space'),vw=Math.max(200,box.clientWidth||800),vh=Math.max(150,box.clientHeight||600);
- const rootEl=(here&&here!==model.body)?here:model.body;
- const readPx=(el,prop)=>{try{const v=el.style&&el.style.getPropertyValue(prop);if(v&&v.endsWith('px'))return parseFloat(v)}catch(_){}return 0};
- let W=0,H=0;
- if(deck){W=1600;H=900}
- if(!(W>0&&H>0)&&rootEl&&rootEl!==model.body){
-  const mw=readPx(rootEl,'width'),mh=readPx(rootEl,'height');
-  if(mw>=240&&mh>=120){W=mw;H=mh}
-  if(!(W>0&&H>0)&&mirror&&previewPeers&&previewPeers.get(here)){
-   try{
-    const rep=previewPeers.get(here);
-    const cs=mirror.defaultView.getComputedStyle(rep);
-    const cw=parseFloat(cs.width)||0, ch=parseFloat(cs.height)||0;
-    if(cs.position!=='static'||rep.offsetParent===null){
-     const rw=parseFloat(cs.width)||0, rh=parseFloat(cs.height)||0;
-     if(rw>=240&&rh>=120&&rw<=4000&&rh<=4000){W=Math.round(rw);H=Math.round(rh)}
-    }else if(cw>=240&&ch>=120){
-     if(rep.style.height||ch<=1600){W=Math.round(cw);H=Math.round(ch)}
-    }
-   }catch(_){}
-  }
+    new_resize_block = r"""function naturalPageBox(){
+ if(typeof deck!=='undefined'&&deck)return {W:1920,H:1080,kind:'slide'};
+ if(here&&here!==model.body&&typeof cwNaturalBoxOf==='function'){
+  try{const b=cwNaturalBoxOf(here);if(b&&b.W>40&&b.H>40)return {W:Math.round(b.W),H:Math.round(b.H),kind:'slide'}}catch(_){}
  }
- if(W>0&&H>0){
-  if(rootEl&&rootEl!==model.body&&mirror){
-   try{
-    const rep=previewPeers.get(here);
-    if(rep){const cs=mirror.defaultView.getComputedStyle(rep);if(cs.boxSizing==='content-box'){W+=parseFloat(cs.paddingLeft||0)+parseFloat(cs.paddingRight||0);H+=parseFloat(cs.paddingTop||0)+parseFloat(cs.paddingBottom||0)}}
-   }catch(_){}
-  }
-  return {W:Math.round(W),H:Math.round(H),kind:'slide'};
- }
- // Flow document: never read scrollHeight / layout on every switch (reading forces full-document style+layout reflow).
- // Render at comfortable 1280px reference width and scale to fit available width (fonts stay crisp), height = viewport height
- // so long pages scroll naturally inside #space (or inside iframe).
- const w0=Math.max(480,Math.min(1920,vw-16));
- // Use availH-based height (e.g. 1.414x for page-like ratio if explicit A4, else fit viewport so bottom never clips)
- const h0=vh;
- return {W:Math.round(w0),H:Math.round(h0),kind:'flow'};
+ // Flow page (body-as-page or non-slide): use available space width so text reflows naturally
+ const box=$('space'),vw=Math.max(200,box?box.clientWidth||800:800),vh=Math.max(150,box?box.clientHeight||600:600);
+ return {W:Math.round(Math.max(480,vw-16)),H:Math.round(Math.max(200,vh-16)),kind:'flow'};
 }
 function resize(){
- const box=$('space'),w=box.clientWidth,h=box.clientHeight;if(!model||w<2||h<2)return;
- const layout=$('size').value,availW=Math.max(80,w-16),availH=Math.max(80,h-16);
- // Memo key: skip redundant reflow-measure work when inputs (layout, viewport size, page, content length, zoom) unchanged
- const key=layout+'|'+w+'x'+h+'|'+(here&&here.getAttribute?(here.getAttribute('data-wb-uid')||''):'')+'|'+zoom;
+ const box=$('space');if(!model||!box)return;
+ const w=box.clientWidth,h=box.clientHeight;if(w<2||h<2)return;
+ const layout=$('size').value||'auto';
+ const availW=Math.max(80,w-16),availH=Math.max(80,h-16);
  let W,H,base;
- if(layout==='wide'){W=1600;H=900;base=Math.min(availW/W,availH/H)}
- else if(layout==='desktop'||layout==='phone'){
-  W=layout==='phone'?390:1366;
-  H=availH;base=Math.min(1,availW/W);
-  try{
-   if(mirror&&mirror.body){H=Math.max(Math.round(availH/base),Math.round(mirror.body.scrollHeight||availH/base))}
-  }catch(_){}
+ if(layout==='wide'){
+  // 16:9 canvas: frame width = 1600 (unless slide needs fixed 1920 design width)
+  W=1600;H=900;
+  const nat=naturalPageBox();
+  if(nat.kind==='slide'&&nat.W>=1400){W=nat.W;H=Math.round(W*9/16)}
+  base=Math.min(availW/W,availH/H);
+ }else if(layout==='desktop'||layout==='phone'){
+  // Desktop: 1366px wide frame; Phone: 390px wide frame -> real responsive CSS viewport width!
+  W=(layout==='phone')?390:1366;
+  base=Math.min(1,availW/W);
+  H=Math.max(200,Math.round(availH/base));
  }else{
-  const nat=(layout==='auto'&&__sizeMemo.key===key&&__sizeMemo.val)?__sizeMemo.val:naturalPageBox();
-  if(layout==='auto'){__sizeMemo={key,val:nat}}
-  W=nat.W;H=nat.H;
-  base=nat.kind==='slide'?Math.min(availW/W,availH/H,2.5):Math.min(1,availW/W);
-  base=Math.max(.08,base);
+  // Auto fit: slide uses natural slide dims; flow page uses available width & viewport height
+  const nat=naturalPageBox();
+  if(nat.kind==='slide'){W=nat.W;H=nat.H;base=Math.min(availW/W,availH/H,2.0)}
+  else{W=Math.round(Math.max(480,availW));H=availH;base=1}
  }
- scale=base*zoom;
+ const scale=Math.max(0.05,Math.min(8,base*zoom));
  const cw=Math.max(1,Math.round(W*scale)),ch=Math.max(1,Math.round(H*scale));
  const surf=$('surface');
- // Apply ONLY when style values actually change -> avoids triggering layout thrashing when called repeatedly
- if(surf.dataset.cwW!==String(Math.max(w,cw))||surf.dataset.cwH!==String(Math.max(h,ch))){
-  surf.dataset.cwW=String(Math.max(w,cw));surf.dataset.cwH=String(Math.max(h,ch));
-  Object.assign(surf.style,{display:'block',position:'relative',width:Math.max(w,cw)+'px',height:Math.max(h,ch)+'px',minWidth:w+'px',minHeight:h+'px',margin:'0',padding:'0'});
- }
- const left=Math.max(0,Math.round((w-cw)/2)),top=Math.max(0,Math.round((h-ch)/2));
- if(preview.style.width!==W+'px'||preview.style.height!==H+'px'||preview.dataset.cwL!==String(left)||preview.dataset.cwT!==String(top)){
-  preview.dataset.cwL=String(left);preview.dataset.cwT=String(top);
-  Object.assign(preview.style,{position:'absolute',width:W+'px',height:H+'px',left:left+'px',top:top+'px',margin:'0',transformOrigin:'0 0',transform:'scale('+scale+')'});
- }
- if(preview.parentElement!==box){box.appendChild(preview)}
+ // Position #surface cleanly inside #space flow (no reparenting, auto margins center when smaller)
+ surf.style.setProperty('position','relative');
+ surf.style.setProperty('display','block');
+ surf.style.setProperty('width',cw+'px');
+ surf.style.setProperty('height',ch+'px');
+ surf.style.setProperty('min-width','0');
+ surf.style.setProperty('min-height','0');
+ surf.style.setProperty('margin-left',cw<w-4?Math.max(4,Math.floor((w-cw)/2)-2)+'px':'0px');
+ surf.style.setProperty('margin-right',cw<w-4?'0px':'0px');
+ surf.style.setProperty('margin-top',ch<h-4?Math.max(4,Math.floor((h-ch)/2)-4)+'px':'4px');
+ surf.style.setProperty('margin-bottom','4px');
+ surf.style.setProperty('box-shadow','0 2px 14px rgba(8,32,27,.08)');
+ if(preview.parentElement!==surf)surf.appendChild(preview);
+ preview.style.setProperty('position','absolute');
+ preview.style.setProperty('left','0px');
+ preview.style.setProperty('top','0px');
+ preview.style.setProperty('width',W+'px');
+ preview.style.setProperty('height',H+'px');
+ preview.style.setProperty('margin','0');
+ preview.style.setProperty('transform-origin','0 0');
+ const curTf=preview.style.transform||'';
+ const panM=curTf.match(/translate\([^)]+\)/);
+ preview.style.setProperty('transform',(panM?panM[0]+' ':'')+'scale('+scale+')');
+ if($('space').style.overflow!=='auto')$('space').style.setProperty('overflow','auto');
  $('fit').textContent=Math.round(100*scale)+'%';
- $('fit').title='适应窗口 · 自动最佳展示比例（当前 '+Math.round(100*scale)+'%）· 点击恢复适应窗口 · Ctrl+0';
+ $('fit').title='适应窗口 · 当前缩放 '+Math.round(100*scale)+'% · 点击恢复适应窗口 · Ctrl+0';
  $('out').disabled=zoom<=.21;$('in').disabled=zoom>=4.99;
+ const isFixedSlide=(naturalPageBox().kind==='slide');
+ const szSel=$('size');
+ if(szSel){
+  ['desktop','phone'].forEach(val=>{
+   const o=Array.from(szSel.options).find(x=>x.value===val);
+   if(o)o.hidden=isFixedSlide;
+  });
+  // If currently on desktop/phone while page is a fixed slide, gracefully switch back to 'auto' (full page visible) so user never gets stuck cropped
+  if(isFixedSlide&&(layout==='desktop'||layout==='phone')&&!window.__keepPresetOverride){
+   szSel.value='auto';
+   // Re-run resize once with auto
+   setTimeout(()=>{try{resize()}catch(_){}},0);
+   return;
+  }
+ }
  window.__lastFitInfo={W,H,base:Number(base.toFixed(4)),scale:Number(scale.toFixed(4)),cw,ch,spaceW:w,spaceH:h,kind:layout};
- fitScene(previewPeers.get(here))
 }
 function magnify(v){
- const box=$('space'),x=(box.scrollLeft+box.clientWidth/2)/Math.max(box.scrollWidth,1),y=(box.scrollTop+box.clientHeight/2)/Math.max(box.scrollHeight,1);
- zoom=Math.max(.2,Math.min(5,Math.round(v*100)/100));__sizeMemo.key='';resize();
- box.scrollLeft=x*box.scrollWidth-box.clientWidth/2;box.scrollTop=y*box.scrollHeight-box.clientHeight/2
+ const box=$('space'),x=(box.scrollLeft+box.clientWidth/2)/Math.max(box.scrollWidth||1,1),y=(box.scrollTop+box.clientHeight/2)/Math.max(box.scrollHeight||1,1);
+ zoom=Math.max(0.2,Math.min(5,Math.round(v*100)/100));
+ resize();
+ box.scrollLeft=x*box.scrollWidth-box.clientWidth/2;
+ box.scrollTop=y*box.scrollHeight-box.clientHeight/2;
 }"""
     assert text.count(old_resize_block) == 1, "resize block not unique"
     text = text.replace(old_resize_block, new_resize_block, 1)
@@ -642,22 +651,16 @@ function magnify(v){
     assert text.count(old_render_tail) == 1, "render tail not unique"
     text = text.replace(old_render_tail, new_render_tail, 1)
 
-    # Thumbnail aspect ratio in 'auto' mode: use natural page box of that thumbnail page so 4:3 or 3:4 pages aren't letterboxed into 16:9
-    old_mini_w = "const W=deck||$('size').value==='wide'?1600:$('size').value==='phone'?390:$('size').value==='desktop'?1366:Math.max(640,$('space').clientWidth),H=Math.round(W*9/16);"
-    new_mini_w = "let W=deck||$('size').value==='wide'?1600:$('size').value==='phone'?390:$('size').value==='desktop'?1366:Math.max(640,$('space').clientWidth),H=Math.round(W*9/16);if(!deck&&$('size').value==='auto'){try{const st=(source.getAttribute('style')||''),mw=st.match(/(?:^|;)\\\\s*width\\\\s*:\\\\s*([\\\\d.]+)px/i),mh=st.match(/(?:^|;)\\\\s*height\\\\s*:\\\\s*([\\\\d.]+)px/i);if(mw&&mh&&parseFloat(mw[1])>200&&parseFloat(mh[1])>100){W=Math.round(parseFloat(mw[1]));H=Math.round(parseFloat(mh[1]))}}catch(_){}}"
-    assert text.count(old_mini_w) == 1, "mini W line not unique"
-    text = text.replace(old_mini_w, new_mini_w, 1)
-
     # Fit button & size selector & Ctrl+0 shortcut
     old_fit_handler = "$('in').onclick=()=>magnify(zoom+.2);$('out').onclick=()=>magnify(zoom-.2);$('fit').onclick=()=>magnify(1);"
-    new_fit_handler = "$('in').onclick=()=>magnify(zoom+.2);$('out').onclick=()=>magnify(zoom-.2);$('fit').onclick=()=>{zoom=1;resize();$('space').scrollTo(0,0)};"
+    new_fit_handler = "$('in').onclick=()=>magnify(zoom+.2);$('out').onclick=()=>magnify(zoom-.2);$('fit').onclick=()=>{zoom=1;resize();$('space').scrollTo(0,0);if(window.__psToolsApi)try{window.__psToolsApi.resetPan()}catch(_){} };"
     assert text.count(old_fit_handler) == 1
     text = text.replace(old_fit_handler, new_fit_handler, 1)
 
     # Ctrl+0 -> fit to window
     if "e.key==='0'" not in text:
         old_keys = "function keys(e){\n if(menuKeys(e))return;"
-        new_keys = "function keys(e){\n if(menuKeys(e))return;\n if((e.ctrlKey||e.metaKey)&&e.key==='0'){e.preventDefault();zoom=1;resize();$('space').scrollTo(0,0);return}"
+        new_keys = "function keys(e){\n if(menuKeys(e))return;\n if((e.ctrlKey||e.metaKey)&&e.key==='0'){e.preventDefault();zoom=1;resize();$('space').scrollTo(0,0);if(window.__psToolsApi)try{window.__psToolsApi.resetPan()}catch(_){};return}"
         assert text.count(old_keys) == 1
         text = text.replace(old_keys, new_keys, 1)
 
@@ -669,6 +672,8 @@ function magnify(v){
     _old_rlead = "const py=keep?$('panel').scrollTop:0;" + chr(10) + " resize();"
     if _old_rlead in text:
         text = text.replace(_old_rlead, "const py=keep?$('panel').scrollTop:0;", 1)
+    # Prefetch thumbnails slightly ahead of viewport so edge thumbnails are never blank
+    text = text.replace("{root:$('pages'),rootMargin:'145px 0px'}", "{root:$('pages'),rootMargin:'320px 0px'}")
     with open(APP_HTML, "w", encoding="utf-8", newline="\n") as f:
         f.write(text)
     print(f"Wrote {APP_HTML} ({len(text)} chars)")

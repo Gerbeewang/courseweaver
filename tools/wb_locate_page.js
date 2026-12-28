@@ -150,5 +150,21 @@
  else setTimeout(mountButtons,200);
  window.addEventListener('load',()=>setTimeout(mountButtons,300));
 
+ // Highlight left-sidebar menu toggle when sidebar is hidden (especially narrow screens <940px where left list collapses automatically)
+ function syncMenuBtnHint(){
+  try{
+   const mb=document.getElementById('menu');
+   if(!mb)return;
+   const l=document.querySelector('.left');
+   const hidden=!l||getComputedStyle(l).display==='none'||document.body.classList.contains('leftHidden');
+   mb.classList.toggle('cw-menu-drawer-hint',hidden&&typeof model!=='undefined'&&!!model);
+   if(hidden&&typeof model!=='undefined'&&model){mb.title='左侧页面列表已收起（窗口较窄时自动收起）· 点击展开页面列表';}
+  }catch(_){}
+ }
+ const __mbSt=document.createElement('style');
+ __mbSt.textContent='@media(max-width:940px){#menu.cw-menu-drawer-hint{background:#e4f5ee!important;border:1.5px solid #4aae95!important;color:#076959!important;box-shadow:0 0 0 3px rgba(16,185,129,.12)!important}}';
+ document.head.appendChild(__mbSt);
+ setInterval(syncMenuBtnHint,700);
+
  window.__locatePageApi={locate:locateCurrentPage, mount:mountButtons};
 })();

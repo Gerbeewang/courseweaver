@@ -11,7 +11,7 @@ using System.Windows.Forms;
 using System.Web.Script.Serialization;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
-[assembly: System.Reflection.AssemblyVersion("1.5.3.0")]
+[assembly: System.Reflection.AssemblyVersion("1.5.6.0")]
 
 internal static class Program
 {
@@ -350,6 +350,10 @@ internal sealed class MainForm : Form
             core.Settings.IsGeneralAutofillEnabled = false;
             core.Settings.IsPasswordAutosaveEnabled = false;
             core.Settings.IsReputationCheckingRequired = false;
+            // Disable whole-shell browser/pinch zoom: users zoom the CANVAS via Ctrl+wheel, never blow up the workbench UI
+            // (blowing up the shell pushed 保存/右栏 off-screen and left white strips).
+            core.Settings.IsZoomControlEnabled = false;
+            core.Settings.IsPinchZoomEnabled = false;
             core.Settings.AreDefaultContextMenusEnabled = true;
 
             core.DocumentTitleChanged += delegate
