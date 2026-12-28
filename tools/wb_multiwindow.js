@@ -51,13 +51,14 @@
    'header #btnNewWindow svg.icon{width:16px!important;height:16px!important;display:block!important;flex:none!important}',
    'body.home header #btnNewWindow{display:inline-flex!important}',
    '#cwWinBadge{display:inline-flex!important;align-items:center;font-size:11px;font-weight:600;color:#4b7d70;background:#eef7f3;border:1px solid #d3ebe1;border-radius:6px;padding:0 7px!important;height:22px!important;line-height:1;white-space:nowrap;width:auto!important;min-width:0!important;max-width:none!important;cursor:default;flex:none!important;user-select:none;box-sizing:border-box}',
-   '#cwWinMenu{position:fixed;z-index:1000002;width:260px;background:#fff;border:1px solid #d6e5de;border-radius:11px;box-shadow:0 12px 34px rgba(12,45,38,.18);padding:6px;display:none;font-family:"Microsoft YaHei",system-ui,sans-serif}',
-   '#cwWinMenu.open{display:block}',
-   '#cwWinMenu button{display:flex;align-items:flex-start;gap:10px;width:100%;text-align:left;padding:10px 11px;border:0;background:transparent;border-radius:8px;cursor:pointer;color:#173e35;font-size:13px;line-height:1.4}',
-   '#cwWinMenu button:hover{background:#eff7f3}',
-   '#cwWinMenu button b{display:block;font-weight:600;font-size:13px}',
-   '#cwWinMenu button small{display:block;font-size:11.5px;color:#6b877e;margin-top:2px;font-weight:400}',
-   '#cwWinMenu .mIco{width:28px;height:28px;border-radius:7px;background:#eaf6f0;color:#096859;display:flex;align-items:center;justify-content:center;flex:none;font-weight:700;font-size:15px}'
+   '#cwWinMenu{position:fixed;z-index:1000002;width:316px;max-width:calc(100vw - 16px);background:#fff;border:1px solid #d6e5de;border-radius:11px;box-shadow:0 12px 34px rgba(12,45,38,.18);padding:6px;display:none;font-family:"Microsoft YaHei",system-ui,sans-serif;box-sizing:border-box;overflow:hidden;text-align:left}',
+   '#cwWinMenu.open{display:block!important}',
+   '#cwWinMenu button{display:flex!important;align-items:flex-start!important;justify-content:flex-start!important;gap:11px!important;width:100%!important;box-sizing:border-box!important;text-align:left!important;padding:11px 12px!important;margin:0!important;border:0!important;background:transparent!important;border-radius:8px!important;cursor:pointer!important;color:#173e35!important;font-size:13px!important;line-height:1.45!important;white-space:normal!important;height:auto!important;min-height:0!important}',
+   '#cwWinMenu button:hover{background:#eff7f3!important}',
+   '#cwWinMenu button>div:last-child{flex:1 1 auto!important;min-width:0!important;display:block!important;text-align:left!important}',
+   '#cwWinMenu button b{display:block!important;font-weight:600!important;font-size:13.5px!important;white-space:normal!important;word-break:break-word!important;line-height:1.4!important;text-align:left!important}',
+   '#cwWinMenu button small{display:block!important;font-size:11.5px!important;color:#6b877e!important;margin-top:4px!important;font-weight:400!important;white-space:normal!important;word-break:break-word!important;line-height:1.5!important;text-align:left!important}',
+   '#cwWinMenu .mIco{width:28px!important;height:28px!important;min-width:28px!important;max-width:28px!important;border-radius:7px!important;background:#eaf6f0!important;color:#096859!important;display:flex!important;align-items:center!important;justify-content:center!important;flex:none!important;font-weight:700!important;font-size:15px!important;line-height:1!important;margin:1px 0 0!important;padding:0!important;text-align:center!important}'
   ].join('\n');
   document.head.appendChild(st);
  }
@@ -93,9 +94,14 @@
    const isOpen=m.classList.contains('open');
    if(isOpen){m.classList.remove('open');return}
    const r=btn.getBoundingClientRect();
-   m.style.top=Math.round(r.bottom+6)+'px';
-   m.style.left=Math.max(8,Math.min(Math.round(r.left)-20,window.innerWidth-268))+'px';
    m.classList.add('open');
+   m.style.left='0px';m.style.top='0px';
+   const mw=m.offsetWidth||316,mh=m.offsetHeight||140;
+   const left=Math.max(8,Math.min(Math.round(r.left)-8,window.innerWidth-mw-8));
+   let top=Math.round(r.bottom+6);
+   if(top+mh>window.innerHeight-8)top=Math.max(8,Math.round(r.top)-mh-6);
+   m.style.top=top+'px';
+   m.style.left=left+'px';
    setTimeout(()=>document.addEventListener('click',closeWinMenu,{once:true}),0);
   };
 

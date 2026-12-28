@@ -62,9 +62,9 @@
    'header #btnSettings svg.icon{width:16px!important;height:16px!important;min-width:16px!important;max-width:16px!important;display:block!important;stroke-width:1.8}',
    'body.home header #btnSettings{display:inline-flex!important}',
    // Single source of truth for Settings dialog layout: flex column with 3 non-overlapping regions (heading / body / footer).
-   'dialog.cwSettingsDlg{box-sizing:border-box;width:min(780px,94vw)!important;max-height:88vh!important;padding:0!important;margin:auto!important;overflow:hidden!important;border:1px solid #dce8e2!important;border-radius:14px!important;background:#fff!important}',
-   'dialog.cwSettingsDlg:not([open]){display:none!important}',
-   'dialog.cwSettingsDlg[open]{display:flex!important;flex-direction:column!important}',
+   '#dialog.cwSettingsDlg{position:fixed!important;inset:0!important;box-sizing:border-box;width:min(780px,94vw)!important;max-height:88vh!important;padding:0!important;margin:auto!important;overflow:hidden!important;border:1px solid #dce8e2!important;border-radius:14px!important;background:#fff!important}',
+   '#dialog.cwSettingsDlg:not([open]){display:none!important}',
+   '#dialog.cwSettingsDlg[open]{display:flex!important;flex-direction:column!important}',
    '#dialog.cwSettingsDlg>#heading{flex:none!important;padding:18px 24px 13px!important;margin:0!important;border-bottom:1px solid #eef4f1!important;font-size:17px!important;font-weight:700!important;color:#123b31;line-height:1.3}',
    '#dialog.cwSettingsDlg>#content{flex:1 1 auto!important;min-height:0!important;padding:0!important;margin:0!important;overflow:hidden!important;display:flex!important;flex-direction:column!important}',
    '#dialog.cwSettingsDlg>#warning{display:none!important}',
@@ -414,7 +414,7 @@ async function showFirstRunDataDirDialog(){
 
  const st=document.createElement('style');st.id='__cwFirstRunDlgCss';
  st.textContent=[
-  'dialog.cwFirstRunDlg{width:min(500px,calc(100vw - 32px))!important;padding:0!important;border:1px solid #dce8e2!important;border-radius:16px!important;background:#fff;color:#153c33;box-shadow:0 24px 64px rgba(9,45,37,.20)!important;overflow:hidden!important}',
+  'dialog.cwFirstRunDlg{position:fixed!important;inset:0!important;margin:auto!important;z-index:99990!important;box-sizing:border-box;width:min(520px,calc(100vw - 32px))!important;max-height:88vh!important;padding:0!important;border:1px solid #dce8e2!important;border-radius:16px!important;background:#fff;color:#153c33;box-shadow:0 24px 64px rgba(9,45,37,.22)!important;overflow-x:hidden!important;overflow-y:auto!important}',
   '.cwFrHead{padding:24px 26px 0;display:flex;align-items:center;gap:12px}',
   '.cwFrIco{width:40px;height:40px;border-radius:12px;background:#e7f6f0;color:#096859;display:grid;place-items:center;flex:none}',
   '.cwFrTitle{font-size:18px;font-weight:700;color:#123a30;margin:0;line-height:1.35}',
@@ -475,7 +475,7 @@ async function showFirstRunDataDirDialog(){
  };
  drives.forEach(d=>{
   const b=document.createElement('button');b.type='button';b.className='cwFrDriveBtn'+(d===drives[0]?' sel':'');b.dataset.dir=d+'CoursewareData';
-  b.innerHTML='<strong>'+d.replace(':','')+' 盘</strong><span>'+d+'CoursewareData</span>';
+  b.innerHTML='<strong>'+d.split(':')[0]+' 盘</strong><span>'+d+'CoursewareData</span>';
   b.onclick=()=>setSel(d+'CoursewareData');
   grid.appendChild(b);
  });

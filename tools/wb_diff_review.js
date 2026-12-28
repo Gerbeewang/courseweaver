@@ -364,7 +364,7 @@
   if($('__cwDiffStyles'))return;
   const s=document.createElement('style');s.id='__cwDiffStyles';
   s.textContent=[
-   '#cwDiffBar{background:#105249;color:#e6f5f0;padding:6px 14px;display:flex;align-items:center;gap:8px;flex-wrap:nowrap;overflow:hidden;font-size:12px;border-top:1px solid #ffffff1c;border-bottom:1px solid #0000001a;min-height:36px;flex:none}',
+   '#cwDiffBar{background:#105249;color:#e6f5f0;padding:6px 14px;display:flex;align-items:center;gap:6px 8px;flex-wrap:wrap!important;overflow:visible;font-size:12px;border-top:1px solid #ffffff1c;border-bottom:1px solid #0000001a;min-height:36px;flex:none}',
    '#cwDiffBar .dbBadge{background:#16a34a;color:#fff;padding:2px 8px;border-radius:11px;font-weight:700;font-size:11.5px;white-space:nowrap;flex:none}',
    '#cwDiffBar .dbInfo{font-weight:600;white-space:nowrap;flex:none;font-size:12px}',
    '#cwDiffBar .dbSep{width:1px;height:14px;background:#ffffff33;margin:0 2px;flex:none}',
