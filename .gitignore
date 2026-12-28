@@ -27,3 +27,14 @@ __pycache__/
 # OS junk
 Thumbs.db
 .DS_Store
+
+# Runtime unpack cache generated at runtime (never commit)
+release/cw_runtime/
+cw_runtime/
+cw_runtime
+cw_data_dir.txt
+**/cw_data_dir.txt
+release/mcp/bridge_port.txt
+**/bridge_port.txt
+*.bak
+release/*.bak
