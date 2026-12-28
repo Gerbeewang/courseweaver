@@ -1130,6 +1130,9 @@
   }
   // Remove any legacy buttons
   mainBar.querySelectorAll('#mkToggleBarBtn').forEach(el=>el.remove());
+  // Ensure #exportForAiBtn lives inside .barLeftTools (never floating between absolute left/right groups)
+  const aiExpBtn=$('exportForAiBtn');
+  if(aiExpBtn&&aiExpBtn.parentElement===mainBar){const lg=mainBar.querySelector('.barLeftTools');if(lg)lg.appendChild(aiExpBtn);}
 
   const setBtn=(id,ic,txt,title)=>{
    const b=$(id);if(!b)return;
@@ -1146,7 +1149,7 @@
   setBtn('source','code','源码','编辑 HTML 源码');
   setBtn('btnAnimToggle','play','暂停','暂停 / 播放画布动画（不影响导出）');
   setBtn('runDynamic','play','运行','运行动态页脚本');
-  setBtn('exportForAiBtn','download','导出批注版给AI','导出批注版给AI：将你写的全部批注与定点圈选打包进 HTML 给 AI，你只说一句「开始」');
+  setBtn('exportForAiBtn','download','导出给AI','导出给AI：将你写的批注与定点圈选打包进 HTML 交给 AI，你只说一句「开始」');
   setBtn('run','play','预览','预览网页');
   setBtn('props','panel','右栏','收起 / 展开右侧栏 (Ctrl+Shift+B)');
 
@@ -1181,7 +1184,7 @@
     .center>.bar .barLeftTools{position:absolute!important;left:8px!important;top:7px!important;right:auto!important;width:auto!important;max-width:calc(100% - 170px)!important;margin:0!important;display:flex!important;flex-wrap:nowrap!important;height:30px!important;align-items:center!important;gap:4px!important;overflow:hidden!important;float:none!important}
     .center>.bar .barRightTools{position:absolute!important;right:8px!important;left:auto!important;top:7px!important;margin:0!important;width:auto!important;min-width:120px!important;height:30px!important;padding:0 0 0 8px!important;display:flex!important;flex-direction:row!important;gap:4px!important;border-left:1px solid #dfe9e4!important;background:#fff!important;z-index:20!important;box-shadow:-6px 0 8px rgba(255,255,255,.9)!important}
     .center>.bar .barRightTools button{font-size:12px!important;padding:0 9px!important;height:30px!important;min-height:30px!important}
-    #exportForAiBtn{min-width:118px!important;width:auto!important;padding:0 10px!important;font-size:12px!important;flex:none!important}
+    #exportForAiBtn{min-width:0!important;width:auto!important;height:30px!important;max-height:30px!important;padding:0 9px!important;font-size:12px!important;flex:none!important}
     #markupBar{overflow:hidden!important;height:36px!important;max-height:36px!important;padding:0 8px!important;gap:4px!important}
     #markupBar .mkToolBtn{font-size:11.5px!important;padding:0 8px!important}
     #markupBar #mkHideOverlayBtn{margin-left:auto!important;font-size:11px!important;padding:0 7px!important}

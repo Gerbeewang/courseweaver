@@ -238,6 +238,20 @@
 
   if(best)return best;
 
+  // Single explicit page block recognition: if body has exactly one clear page container (e.g. a freshly created blank page <section class="page">),
+  // treat THAT block as page 1 rather than whole-body so user can freely add/insert more pages via '+'.
+  try{
+   const directBlocks=Array.from(doc.body.children).filter(e=>/^(SECTION|ARTICLE)$/.test(e.tagName)&&!e.closest('template')&&!looksLikeUiChrome(e));
+   if(directBlocks.length===1){
+    const only=directBlocks[0];
+    const cls=String(only.className||'').toLowerCase();
+    const isBlankPage=only.hasAttribute('data-wb-page')||only.getAttribute('data-wb-blank')==='1'||(cls.split(/\s+/).includes('page'))||(cls.split(/\s+/).includes('slide'))||(cls.split(/\s+/).includes('slide-page'));
+    if(isBlankPage){
+     return {list:[only],mode:only.tagName.toLowerCase()+(only.classList[0]?'.'+only.classList[0]:''),selector:directBlocks.length===1&&only.classList[0]?('body > '+only.tagName.toLowerCase()+'.'+only.classList[0]):'body > section'};
+    }
+   }
+  }catch(_){}
+
   // Fallback: body as one page
   return origDetectFn(doc,'body') && {list:[doc.body],mode:'整份文档',selector:'body'};
  }

@@ -356,15 +356,13 @@ function maybeOfferDynamicPrompt(){
 
 /* Hook addPage so newly inserted pages are marked 「待 AI 生成」 and open notes panel */
 const __origAddPageForAnno=addPage;
-addPage=function(copy=false,anchor=here){
+addPage=function(copy=false,anchor=here,opts){
  __origAddPageForAnno.apply(this,arguments);
- // After addPage(), `here` is the new page when copy=false.
- if(!copy&&model&&here&&anchor){
+ // Manual '+' / right-click insert produces a clean blank page so user can type directly.
+ // Only explicit AI-generation callers passing {forGenerate:true} mark intent=generate.
+ if(!copy&&opts&&opts.forGenerate&&model&&here&&anchor){
   try{
-   if(typeof window.__markNewPageForGeneration==='function'){
-    window.__markNewPageForGeneration(here);
-    note('已插入新页并标记为「待 AI 生成」 · 在右侧批注框写下要生成的内容，Ctrl+Z 可撤销插入');
-   }
+   if(typeof window.__markNewPageForGeneration==='function')window.__markNewPageForGeneration(here);
   }catch(e){}
  }
 };
@@ -572,5 +570,37 @@ addPage=function(copy=false,anchor=here){
 
   setTimeout(()=>{try{saveBtn.focus()}catch(_){}},30);
   return true;
+ };
+})();
+
+// Polished selection outline: never draw a giant amber frame around the entire page root (which looks like stray yellow bars);
+// use a crisp brand-teal accent for real selected objects, and clean non-yellow style.
+(function(){
+ if(document.getElementById('__cwSelectPolishCss'))return;
+ const st=document.createElement('style');st.id='__cwSelectPolishCss';
+ st.textContent='#screen{border:none}';
+ // Inject into preview mirror document whenever it renders
+ const applySelStyle=(doc)=>{
+  if(!doc||!doc.head)return;
+  let s=doc.getElementById('__cwPickStyle');
+  if(!s){s=doc.createElement('style');s.id='__cwPickStyle';doc.head.appendChild(s)}
+  s.textContent='[data-studio-pick]{outline:2px solid #0e8f78!important;outline-offset:2px!important;cursor:move!important} [data-studio-point]{outline:1.5px dashed rgba(20,143,120,.55)!important;outline-offset:2px!important}';
+ };
+ const scr=document.getElementById('screen');
+ if(scr){
+  scr.addEventListener('load',()=>{setTimeout(()=>applySelStyle(scr.contentDocument),0)});
+  setInterval(()=>{try{applySelStyle(scr.contentDocument)}catch(_){}},1200);
+ }
+ // Prevent selecting page root container visually as a giant yellow frame: intercept inspect so when el===here we treat selection as list-level (no huge outline box)
+ const __origInspectForPick=inspect;
+ inspect=function(el){
+  if(el&&typeof here!=='undefined'&&el===here){
+   // Selecting the whole page root itself -> show empty/list inspector without yellow outline on page container
+   selected=null;
+   __origInspectForPick.call(this,null);
+   if(el)el.setAttribute('data-studio-page-root','1');
+   return;
+  }
+  return __origInspectForPick.apply(this,arguments);
  };
 })();

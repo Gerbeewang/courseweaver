@@ -539,11 +539,18 @@
  function wireButtons(){
   // Add a prominent 「导出给 AI」 button in main toolbar (next to 源码 / 暂停动画)
   if(!$('exportForAiBtn')){
-   const b=element('button','导出批注版给AI');b.id='exportForAiBtn';b.className='wbLoopBtn';
+   const b=element('button','导出给AI');b.id='exportForAiBtn';b.className='wbLoopBtn';
    b.title='把你写的页面批注打包进 HTML 导出给大模型，并自动监听该文件夹等 AI 返回修改稿';
    b.onclick=exportForAi;
-   const runBtn=$('run');
-   if(runBtn&&runBtn.parentNode)runBtn.parentNode.insertBefore(b,runBtn);
+   const leftGroup=document.querySelector('.center>.bar .barLeftTools');
+   if(leftGroup){
+    const anchorBtn=$('runDynamic')||$('btnAnimToggle')||$('source');
+    if(anchorBtn&&anchorBtn.parentNode===leftGroup&&anchorBtn.nextSibling)leftGroup.insertBefore(b,anchorBtn.nextSibling);
+    else leftGroup.appendChild(b);
+   }else{
+    const runBtn=$('run');
+    if(runBtn&&runBtn.parentNode)runBtn.parentNode.insertBefore(b,runBtn);
+   }
   }
   ensureLoopStyles();
  }

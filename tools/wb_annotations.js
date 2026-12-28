@@ -507,7 +507,7 @@
   const quickBar=element('div','','wbCardBox');
   quickBar.style.cssText='padding:8px 10px;margin-bottom:10px;background:#f3faf6;border-color:#bfe4d5';
   const r1=element('div','','wbSmallRow');
-  const bExp=button('导出批注版给AI',()=>{if(window.__loopApi)window.__loopApi.exportForAi()});
+  const bExp=button('导出给AI',()=>{if(window.__loopApi)window.__loopApi.exportForAi()});
   bExp.className='main';bExp.style.cssText='background:#096859!important;color:#fff!important;border-color:#096859!important;font-weight:650;font-size:12px;white-space:nowrap;padding:0 10px;flex:1.3';
   const bImp=button('导入修改稿',()=>{if(window.__loopApi)window.__loopApi.importAiResultManual()});
   bImp.style.cssText='background:#eef7f3;color:#096859;border-color:#b7dfd0;font-weight:600;font-size:12px';
@@ -629,7 +629,7 @@
   mcpCard.style.cssText='border-color:#cde7dc;background:#f6fbf9;padding:10px 12px;margin:0';
   const mcpTop=element('div','');mcpTop.style.cssText='display:flex;align-items:center;justify-content:space-between;margin-bottom:7px';
   {const _h=element('h3','');_h.innerHTML='<svg class="wbH3Icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="#096859" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:4px;display:inline-block"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></svg><span>本地智能体直连</span>';_h.style.margin='0';mcpTop.appendChild(_h)}
-  const bHow=button('怎么接入？',openMcpGuideDialog,'');
+  const bHow=button('MCP 配置',()=>{if(window.__openSettings)window.__openSettings('mcp')},'');
   bHow.type='button';bHow.style.cssText='font-size:11px;padding:0 8px;height:24px;min-height:24px;border-radius:5px';
   mcpTop.appendChild(bHow);mcpCard.appendChild(mcpTop);
   const pillLine=element('div','');pillLine.id='wbMcpStatusText';pillLine.className='pillOk';
@@ -641,7 +641,7 @@
   topCard.style.cssText='background:linear-gradient(180deg,#f3faf6,#ffffff);margin:0';
   {const _h=element('h3','');_h.innerHTML='<svg class="wbH3Icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="#096859" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:4px;display:inline-block"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9z"/></svg><span>在线 AI 循环修改</span>';topCard.appendChild(_h)}
   const flow=element('div','','stepFlow');
-  [['1','写批注'],['2','导出批注版'],['3','AI改存回'],['4','对比采纳']].forEach(([n,t])=>{
+  [['1','写批注'],['2','导出给AI'],['3','AI改存回'],['4','对比采纳']].forEach(([n,t])=>{
    const it=element('div','','stepItem');
    it.append(element('span',n,'num'),element('span',t,'stTxt'));
    flow.appendChild(it);

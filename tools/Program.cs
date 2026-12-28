@@ -11,7 +11,114 @@ using System.Windows.Forms;
 using System.Web.Script.Serialization;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
-[assembly: System.Reflection.AssemblyVersion("1.6.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.6.2.0")]
+
+internal static class CwDataDir
+{
+    private static string _dir = null;
+    private static bool _loaded = false;
+    private static string _ephemeralProfile = null;
+
+    public static string PointerPath()
+    {
+        return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "cw_data_dir.txt");
+    }
+
+    public static bool HasAsked()
+    {
+        try { return File.Exists(PointerPath()); }
+        catch { return false; }
+    }
+
+    public static string Get()
+    {
+        if (_loaded) return _dir;
+        _loaded = true;
+        _dir = null;
+        try
+        {
+            string p = PointerPath();
+            if (File.Exists(p))
+            {
+                string t = File.ReadAllText(p, Encoding.UTF8).Trim();
+                if (t.Length > 0 && !string.Equals(t, "NONE", StringComparison.OrdinalIgnoreCase) && Directory.Exists(t))
+                {
+                    _dir = Path.GetFullPath(t);
+                    return _dir;
+                }
+            }
+        }
+        catch { }
+        return null;
+    }
+
+    public static string Set(string newDir)
+    {
+        string content;
+        if (string.IsNullOrWhiteSpace(newDir))
+        {
+            _loaded = true; _dir = null;
+            content = "NONE";
+        }
+        else
+        {
+            string full = Path.GetFullPath(newDir.Trim());
+            if (!Directory.Exists(full)) Directory.CreateDirectory(full);
+            _loaded = true; _dir = full;
+            content = full;
+        }
+        try
+        {
+            string ptr = PointerPath();
+            File.WriteAllText(ptr, content, new UTF8Encoding(false));
+        }
+        catch { }
+        return _dir;
+    }
+
+    public static string SubDir(string sub)
+    {
+        string root = Get();
+        if (string.IsNullOrEmpty(root)) return null;
+        string p = Path.Combine(root, sub);
+        if (!Directory.Exists(p)) Directory.CreateDirectory(p);
+        return p;
+    }
+
+    public static string RuntimeRoot()
+    {
+        string d = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "cw_runtime");
+        if (!Directory.Exists(d)) Directory.CreateDirectory(d);
+        return d;
+    }
+
+    public static string BrowserProfileDir()
+    {
+        string dataDir = Get();
+        if (!string.IsNullOrEmpty(dataDir))
+        {
+            string p = Path.Combine(dataDir, "WebView2UserData");
+            if (!Directory.Exists(p)) Directory.CreateDirectory(p);
+            return p;
+        }
+        // User chose not to persist data: ephemeral temp profile, deleted when app exits
+        _ephemeralProfile = Path.Combine(Path.GetTempPath(), "CW_Profile_Ephemeral_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(_ephemeralProfile);
+        return _ephemeralProfile;
+    }
+
+    public static void CleanupEphemeral()
+    {
+        try
+        {
+            string p = _ephemeralProfile;
+            _ephemeralProfile = null;
+            if (!string.IsNullOrEmpty(p) && Directory.Exists(p) && Path.GetFileName(p).StartsWith("CW_Profile_Ephemeral_"))
+                Directory.Delete(p, true);
+        }
+        catch { }
+    }
+}
 
 internal static class Program
 {
@@ -63,9 +170,7 @@ internal static class Program
         }
 
         // Extract native WebView2Loader.dll BEFORE any WebView2 type is JIT-loaded.
-        string rootDir = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "CoursewareWorkbench");
+        string rootDir = CwDataDir.RuntimeRoot();
         string version = Assembly.GetExecutingAssembly().GetName().Version.ToString();
         _nativeDir = Path.Combine(rootDir, "bin", version);
         Directory.CreateDirectory(_nativeDir);
@@ -97,22 +202,14 @@ internal static class Program
             ExtractResource("EditWorkbench.web.app.ico",
                 Path.Combine(webDir, "app.ico"), true);
 
-            // Embed & deploy MCP stdio server to a stable, version-independent path (no hardcoded dev paths).
-            string mcpStableDir = Path.Combine(rootDir, "mcp");
+            // Deploy MCP stdio server beside EXE under mcp\ (no writes to C: AppData)
+            string exeDirM = AppDomain.CurrentDomain.BaseDirectory;
+            string mcpDirBesideExe = Path.Combine(exeDirM, "mcp");
             try
             {
-                Directory.CreateDirectory(mcpStableDir);
+                if (!Directory.Exists(mcpDirBesideExe)) Directory.CreateDirectory(mcpDirBesideExe);
                 ExtractResource("EditWorkbench.mcp.courseware_workbench_mcp.js",
-                    Path.Combine(mcpStableDir, "courseware_workbench_mcp.js"), true);
-            }
-            catch { }
-            try
-            {
-                string exeDir = AppDomain.CurrentDomain.BaseDirectory;
-                string portableDir = Path.Combine(exeDir, "mcp");
-                Directory.CreateDirectory(portableDir);
-                ExtractResource("EditWorkbench.mcp.courseware_workbench_mcp.js",
-                    Path.Combine(portableDir, "courseware_workbench_mcp.js"), true);
+                    Path.Combine(mcpDirBesideExe, "courseware_workbench_mcp.js"), true);
             }
             catch { }
 
@@ -311,19 +408,19 @@ internal sealed class MainForm : Form
         base.OnShown(e);
         try
         {
-            string baseDataRoot = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "CoursewareWorkbench");
-            Directory.CreateDirectory(baseDataRoot);
+            // First-launch data storage prompt is shown in the web UI (unified app dialog style) after core loads.
+            // Until user chooses a folder, browser profile runs in an ephemeral temp folder (auto-cleaned on exit) -> zero C: cache.
+
+            string primaryProfile = CwDataDir.BrowserProfileDir();
+            string dataRootForSess = CwDataDir.Get();
+            string sessBase = !string.IsNullOrEmpty(dataRootForSess) ? Path.Combine(dataRootForSess, "SessionProfiles") : Path.Combine(Path.GetTempPath(), "CW_SessTemp");
 
             CoreWebView2Environment env = null;
             Exception lastErr = null;
-            // Try primary profile folder, then fall back to unique session profile folders (up to 4 tries).
             string[] candidates = new string[] {
-                Path.Combine(baseDataRoot, "WebView2UserData"),
-                Path.Combine(baseDataRoot, "SessionProfiles", Guid.NewGuid().ToString("N")),
-                Path.Combine(baseDataRoot, "SessionProfiles", Guid.NewGuid().ToString("N")),
-                Path.Combine(Path.GetTempPath(), "CW_WebView2_" + Guid.NewGuid().ToString("N")),
+                primaryProfile,
+                Path.Combine(sessBase, "S_" + Guid.NewGuid().ToString("N")),
+                Path.Combine(Path.GetTempPath(), "CW_Profile_Ephemeral_" + Guid.NewGuid().ToString("N")),
             };
             foreach (string cand in candidates)
             {
@@ -353,7 +450,7 @@ internal sealed class MainForm : Form
             if (needRetryEnv)
             {
                 // Retry once with a fresh session folder if default user-data folder is locked (0x8007139F).
-                string retryDir = Path.Combine(baseDataRoot, "SessionProfiles", Guid.NewGuid().ToString("N"));
+                string retryDir = Path.Combine(Path.GetTempPath(), "CW_Profile_Ephemeral_" + Guid.NewGuid().ToString("N"));
                 Directory.CreateDirectory(retryDir);
                 CoreWebView2Environment env2 = await CoreWebView2Environment.CreateAsync(null, retryDir, null);
                 await _webView.EnsureCoreWebView2Async(env2);
@@ -441,8 +538,7 @@ internal sealed class MainForm : Form
                         }
                         catch (Exception ex)
                         {
-                            MessageBox.Show(this, "打开文件失败：" + ex.Message, "课件工作台",
-                                MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                            ShowInAppToast("打开文件失败：" + ex.Message);
                         }
                     }
                 }
@@ -592,12 +688,80 @@ internal sealed class MainForm : Form
                     SendReply(reqId, _json.Serialize(errDict));
                 }
             }
+            else if (type == "getDataDirStatusReq")
+            {
+                string reqId = msg.ContainsKey("reqId") ? Convert.ToString(msg["reqId"]) : "";
+                string d = CwDataDir.Get() ?? "";
+                var infoD = new Dictionary<string, object>();
+                infoD["ok"] = true; infoD["dir"] = d; infoD["enabled"] = d.Length > 0; infoD["asked"] = CwDataDir.HasAsked();
+                SendReply(reqId, _json.Serialize(infoD));
+            }
+            else if (type == "getAvailableDrivesReq")
+            {
+                string reqId = msg.ContainsKey("reqId") ? Convert.ToString(msg["reqId"]) : "";
+                var drives = new List<string>();
+                foreach (DriveInfo di in DriveInfo.GetDrives())
+                {
+                    try { if (di.IsReady && di.DriveType == DriveType.Fixed) drives.Add(di.Name); } catch { }
+                }
+                SendReply(reqId, _json.Serialize(new Dictionary<string, object> { { "ok", true }, { "drives", drives } }));
+            }
+            else if (type == "pickDataDirReq")
+            {
+                string reqId = msg.ContainsKey("reqId") ? Convert.ToString(msg["reqId"]) : "";
+                string directDir = msg.ContainsKey("directPath") ? Convert.ToString(msg["directPath"]) : "";
+                string picked = !string.IsNullOrEmpty(directDir) ? directDir : ShowFolderDialogForData("选择用于存放软件数据（自动备份、缓存等）的目录，推荐非 C 盘");
+                if (string.IsNullOrEmpty(picked)) SendReply(reqId, "{\"ok\":false,\"cancelled\":true}");
+                else
+                {
+                    try
+                    {
+                        string saved = CwDataDir.Set(picked);
+                        SendReply(reqId, "{\"ok\":true,\"dir\":\"" + EscapeJsonString(saved) + "\"}");
+                    }
+                    catch (Exception ex) { SendReply(reqId, "{\"ok\":false,\"error\":\"" + EscapeJsonString(ex.Message) + "\"}"); }
+                }
+            }
+            else if (type == "disableDataDirReq")
+            {
+                string reqId = msg.ContainsKey("reqId") ? Convert.ToString(msg["reqId"]) : "";
+                try { CwDataDir.Set(null); SendReply(reqId, "{\"ok\":true}"); }
+                catch (Exception ex) { SendReply(reqId, "{\"ok\":false,\"error\":\"" + EscapeJsonString(ex.Message) + "\"}"); }
+            }
+            else if (type == "getAppSettingsInfo")
+            {
+                string reqId = msg.ContainsKey("reqId") ? Convert.ToString(msg["reqId"]) : "";
+                try { SendReply(reqId, BuildAppSettingsInfoJson()); }
+                catch (Exception ex) { SendReply(reqId, "{\"ok\":false,\"error\":\"" + EscapeJsonString(ex.Message) + "\"}"); }
+            }
+            else if (type == "applyMcpToClientReq")
+            {
+                string reqId = msg.ContainsKey("reqId") ? Convert.ToString(msg["reqId"]) : "";
+                string cid = msg.ContainsKey("clientId") ? Convert.ToString(msg["clientId"]) : "";
+                try { SendReply(reqId, ApplyMcpToClient(cid)); }
+                catch (Exception ex) { SendReply(reqId, "{\"ok\":false,\"error\":\"" + EscapeJsonString(ex.Message) + "\"}"); }
+            }
+            else if (type == "revealInExplorerReq")
+            {
+                string reqId = msg.ContainsKey("reqId") ? Convert.ToString(msg["reqId"]) : "";
+                string target = msg.ContainsKey("path") ? Convert.ToString(msg["path"]) : "";
+                try
+                {
+                    if (File.Exists(target)) Process.Start("explorer.exe", "/select,\"" + target + "\"");
+                    else if (Directory.Exists(target)) Process.Start("explorer.exe", "\"" + target + "\"");
+                    else
+                    {
+                        string dir = Path.GetDirectoryName(target);
+                        if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir)) Process.Start("explorer.exe", "\"" + dir + "\"");
+                    }
+                    SendReply(reqId, "{\"ok\":true}");
+                }
+                catch (Exception ex) { SendReply(reqId, "{\"ok\":false,\"error\":\"" + EscapeJsonString(ex.Message) + "\"}"); }
+            }
             else if (type == "getMcpInfo")
             {
                 string reqId = msg.ContainsKey("reqId") ? Convert.ToString(msg["reqId"]) : "";
-                string mcpDir = Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                    "CoursewareWorkbench", "mcp");
+                string mcpDir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "mcp");
                 string serverPath = Path.Combine(mcpDir, "courseware_workbench_mcp.js");
                 var info = new Dictionary<string, object>();
                 info["ok"] = true;
@@ -770,7 +934,7 @@ internal sealed class MainForm : Form
             else if (type == "recentClearReq")
             {
                 string reqId = msg.ContainsKey("reqId") ? Convert.ToString(msg["reqId"]) : "";
-                try { File.WriteAllText(RecentStorePath(), "[]"); } catch { }
+                try { if (RecentStorePath() != null) File.WriteAllText(RecentStorePath(), "[]"); } catch { }
                 if (!string.IsNullOrEmpty(reqId)) SendReply(reqId, "[]");
             }
             else if (type == "openInFolderDialog")
@@ -805,8 +969,7 @@ internal sealed class MainForm : Form
             }
             else
             {
-                MessageBox.Show(this, "操作失败：" + ex.Message, "课件工作台",
-                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                ShowInAppToast("操作失败：" + ex.Message);
             }
         }
     }
@@ -943,8 +1106,7 @@ internal sealed class MainForm : Form
         {
             try { ev.Cancel = true; ev.Handled = true; } catch { }
             try { deferral.Complete(); } catch { }
-            MessageBox.Show(this, "保存下载文件失败：" + ex.Message, "课件工作台",
-                MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            ShowInAppToast("保存下载文件失败：" + ex.Message);
         }
     }
 
@@ -1010,14 +1172,16 @@ internal sealed class MainForm : Form
 
     private string AutosaveDir()
     {
-        return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CoursewareWorkbench", "autosaves");
+        return CwDataDir.SubDir("autosaves");
     }
 
     private string AutosavePathForKey(string key)
     {
+        string d = AutosaveDir();
+        if (string.IsNullOrEmpty(d)) return null;
         string safe = Regex.Replace(key ?? "default", @"[^a-zA-Z0-9_\-]", "_");
         if (safe.Length > 80) safe = safe.Substring(0, 80);
-        return Path.Combine(AutosaveDir(), safe + ".json");
+        return Path.Combine(d, safe + ".json");
     }
 
     private string WriteAutosaveFile(string key, string payloadJson)
@@ -1025,8 +1189,9 @@ internal sealed class MainForm : Form
         try
         {
             string dir = AutosaveDir();
-            Directory.CreateDirectory(dir);
+            if (string.IsNullOrEmpty(dir)) return ""; // user disabled local storage -> skip silently
             string p = AutosavePathForKey(key);
+            if (string.IsNullOrEmpty(p)) return "";
             string tmp = p + ".tmp";
             File.WriteAllText(tmp, payloadJson, new UTF8Encoding(false));
             if (File.Exists(p)) File.Delete(p);
@@ -1041,7 +1206,7 @@ internal sealed class MainForm : Form
         try
         {
             string p = AutosavePathForKey(key);
-            if (!File.Exists(p)) return null;
+            if (string.IsNullOrEmpty(p) || !File.Exists(p)) return null;
             return File.ReadAllText(p, Encoding.UTF8);
         }
         catch { return null; }
@@ -1052,7 +1217,7 @@ internal sealed class MainForm : Form
         try
         {
             string p = AutosavePathForKey(key);
-            if (File.Exists(p)) File.Delete(p);
+            if (!string.IsNullOrEmpty(p) && File.Exists(p)) File.Delete(p);
         }
         catch { }
     }
@@ -1180,9 +1345,7 @@ internal sealed class MainForm : Form
 
     private string AssetCacheDir()
     {
-        string d = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CoursewareWorkbench", "asset_cache");
-        Directory.CreateDirectory(d);
-        return d;
+        return CwDataDir.SubDir("asset_cache");
     }
 
     private string MimeFromExtOrBytes(string path, byte[] bytes)
@@ -1244,10 +1407,10 @@ internal sealed class MainForm : Form
                 }
                 catch { }
                 if (isCss) ext = ".css";
-                string cacheFile = Path.Combine(dir, hash + ext);
+                string cacheFile = string.IsNullOrEmpty(dir) ? null : Path.Combine(dir, hash + ext);
                 resolvedKey = cacheFile;
 
-                lock (_assetLock)
+                if (cacheFile != null) lock (_assetLock)
                 {
                     if (File.Exists(cacheFile) && (DateTime.Now - File.GetLastWriteTime(cacheFile)).TotalDays < 7)
                     {
@@ -1267,7 +1430,7 @@ internal sealed class MainForm : Form
                     rs.CopyTo(ms);
                     byte[] data = ms.ToArray();
                     if (data == null || data.Length == 0 || data.Length > 60 * 1024 * 1024) return null;
-                    try { File.WriteAllBytes(cacheFile, data); } catch { }
+                    try { if (cacheFile != null) File.WriteAllBytes(cacheFile, data); } catch { }
                     return data;
                 }
             }
@@ -1438,7 +1601,8 @@ internal sealed class MainForm : Form
 
     private string RecentStorePath()
     {
-        return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CoursewareWorkbench", "recent_files.json");
+        string r = CwDataDir.Get();
+        return string.IsNullOrEmpty(r) ? null : Path.Combine(r, "recent_files.json");
     }
 
     private List<Dictionary<string, object>> ReadRecentList()
@@ -1447,7 +1611,7 @@ internal sealed class MainForm : Form
         try
         {
             string p = RecentStorePath();
-            if (File.Exists(p))
+            if (!string.IsNullOrEmpty(p) && File.Exists(p))
             {
                 string raw = File.ReadAllText(p, Encoding.UTF8);
                 var arr = _json.Deserialize<List<Dictionary<string, object>>>(raw);
@@ -1478,6 +1642,7 @@ internal sealed class MainForm : Form
             if (list.Count > 20) list.RemoveRange(20, list.Count - 20);
 
             string p = RecentStorePath();
+            if (string.IsNullOrEmpty(p)) return;
             Directory.CreateDirectory(Path.GetDirectoryName(p));
             File.WriteAllText(p, _json.Serialize(list), new UTF8Encoding(false));
         }
@@ -1507,6 +1672,7 @@ internal sealed class MainForm : Form
                 if (string.Equals(ex, path, StringComparison.OrdinalIgnoreCase)) list.RemoveAt(i);
             }
             string p = RecentStorePath();
+            if (string.IsNullOrEmpty(p)) return;
             Directory.CreateDirectory(Path.GetDirectoryName(p));
             File.WriteAllText(p, _json.Serialize(list), new UTF8Encoding(false));
         }
@@ -1568,7 +1734,7 @@ internal sealed class MainForm : Form
                 // Persist port file so MCP server can discover it easily
                 try
                 {
-                    string portFile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CoursewareWorkbench", "bridge_port.txt");
+                    string portFile = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "mcp", "bridge_port.txt");
                     Directory.CreateDirectory(Path.GetDirectoryName(portFile));
                     File.WriteAllText(portFile, p.ToString());
                 }
@@ -1737,8 +1903,8 @@ internal sealed class MainForm : Form
                     if (string.IsNullOrEmpty(initDir)) initDir = _lastSaveDir;
                     if (kind == "aiTask")
                     {
-                        string aiDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Desktop), "课件AI协作");
-                        try { Directory.CreateDirectory(aiDir); initDir = aiDir; } catch { }
+                        if (!string.IsNullOrEmpty(knownPath)) initDir = Path.GetDirectoryName(knownPath);
+                        else initDir = CwDataDir.Get();
                     }
                     if (string.IsNullOrEmpty(initDir) || !Directory.Exists(initDir))
                         initDir = Environment.GetFolderPath(Environment.SpecialFolder.Desktop);
@@ -2158,6 +2324,244 @@ internal sealed class MainForm : Form
 
     private bool _exitApproved;
 
+    private string ShowFolderDialogForData(string title)
+    {
+        using (var dlg = new FolderBrowserDialog())
+        {
+            dlg.Description = title;
+            dlg.ShowNewFolderButton = true;
+            if (Directory.Exists("D:\\")) dlg.SelectedPath = "D:\\";
+            else if (Directory.Exists("E:\\")) dlg.SelectedPath = "E:\\";
+            if (dlg.ShowDialog(this) == DialogResult.OK) return dlg.SelectedPath;
+        }
+        return null;
+    }
+
+    private string GetStableMcpScriptPath()
+    {
+        return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "mcp", "courseware_workbench_mcp.js");
+    }
+
+    private List<Dictionary<string, object>> DetectMcpClients()
+    {
+        string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        string roaming = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+        var list = new List<Dictionary<string, object>>();
+
+        // ZCode: verified from ZCode app source (mcp-sync): ~/.zcode/cli/config.json -> mcp.servers
+        string zcodeCli = Path.Combine(home, ".zcode", "cli", "config.json");
+        if (Directory.Exists(Path.Combine(home, ".zcode")) || File.Exists(zcodeCli))
+        {
+            list.Add(new Dictionary<string, object>
+            {
+                { "id", "zcode" }, { "name", "ZCode" }, { "kind", "zcodeJson" },
+                { "configPath", zcodeCli },
+                { "hint", "写入 ~/.zcode/cli/config.json 的 mcp.servers 后，在 ZCode 新开一个会话即可使用" }
+            });
+        }
+
+        string cursorDir = Path.Combine(home, ".cursor");
+        if (Directory.Exists(cursorDir))
+        {
+            list.Add(new Dictionary<string, object>
+            {
+                { "id", "cursor" }, { "name", "Cursor" }, { "kind", "json" },
+                { "configPath", Path.Combine(cursorDir, "mcp.json") },
+                { "hint", "写入 ~/.cursor/mcp.json 后重启 Cursor 生效" }
+            });
+        }
+
+        string claudeDir = Path.Combine(roaming, "Claude");
+        if (Directory.Exists(claudeDir) || File.Exists(Path.Combine(claudeDir, "claude_desktop_config.json")))
+        {
+            list.Add(new Dictionary<string, object>
+            {
+                { "id", "claude" }, { "name", "Claude Desktop" }, { "kind", "json" },
+                { "configPath", Path.Combine(claudeDir, "claude_desktop_config.json") },
+                { "hint", "写入后完全退出（含托盘）并重启 Claude Desktop 生效" }
+            });
+        }
+
+        string codexDir = Path.Combine(home, ".codex");
+        if (Directory.Exists(codexDir) || File.Exists(Path.Combine(codexDir, "config.toml")))
+        {
+            list.Add(new Dictionary<string, object>
+            {
+                { "id", "codex" }, { "name", "Codex" }, { "kind", "toml" },
+                { "configPath", Path.Combine(codexDir, "config.toml") },
+                { "hint", "向 config.toml 合并 [mcp_servers.courseware-workbench] 段，重启 Codex 生效" }
+            });
+        }
+
+        foreach (var item in list)
+        {
+            string p = Convert.ToString(item["configPath"]);
+            item["exists"] = File.Exists(p);
+            item["configured"] = false;
+            if (File.Exists(p))
+            {
+                try
+                {
+                    string txt = File.ReadAllText(p, Encoding.UTF8);
+                    if (txt.Contains("courseware-workbench") && txt.Contains("courseware_workbench_mcp.js")) item["configured"] = true;
+                }
+                catch { }
+            }
+        }
+        return list;
+    }
+
+    private string BuildAppSettingsInfoJson()
+    {
+        string mcpScript = GetStableMcpScriptPath();
+        string pretty = "{\n  \"mcpServers\": {\n    \"courseware-workbench\": {\n      \"command\": \"node\",\n      \"args\": [\n        \"" + EscapeJsonString(mcpScript.Replace("\\", "/")) + "\"\n      ]\n    }\n  }\n}";
+        var res = new Dictionary<string, object>();
+        res["ok"] = true;
+        res["serverPath"] = mcpScript;
+        res["serverExists"] = File.Exists(mcpScript);
+        res["configJson"] = pretty;
+        res["clients"] = DetectMcpClients();
+        res["bridgeRunning"] = BridgeRunning;
+        res["bridgePort"] = BridgePort;
+        return _json.Serialize(res);
+    }
+
+    private string ApplyMcpToClient(string clientId)
+    {
+        string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        string roaming = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+        string mcpScript = GetStableMcpScriptPath().Replace("\\", "/");
+        string cfgFile = null, kind = "json", displayName = clientId, hint = "";
+
+        switch (clientId)
+        {
+            case "zcode":
+                cfgFile = Path.Combine(home, ".zcode", "cli", "config.json"); kind = "zcodeJson"; displayName = "ZCode";
+                hint = "在 ZCode 里新开一个会话（或重启 ZCode）即可使用 courseware-workbench MCP"; break;
+            case "cursor":
+                cfgFile = Path.Combine(home, ".cursor", "mcp.json"); displayName = "Cursor";
+                hint = "重启 Cursor 后生效"; break;
+            case "claude":
+                cfgFile = Path.Combine(roaming, "Claude", "claude_desktop_config.json"); displayName = "Claude Desktop";
+                hint = "完全退出 Claude Desktop（含托盘）后重新打开生效"; break;
+            case "codex":
+                cfgFile = Path.Combine(home, ".codex", "config.toml"); kind = "toml"; displayName = "Codex";
+                hint = "重启 Codex 会话后生效"; break;
+            default:
+                return "{\"ok\":false,\"error\":\"不支持的客户端\"}";
+        }
+
+        string dir = Path.GetDirectoryName(cfgFile);
+        if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
+        string origContent = File.Exists(cfgFile) ? File.ReadAllText(cfgFile, Encoding.UTF8) : "";
+        string backupPath = "";
+        if (origContent.Length > 0)
+        {
+            backupPath = cfgFile + ".cw_backup_" + DateTime.Now.ToString("yyyyMMdd_HHmmss") + ".bak";
+            File.WriteAllText(backupPath, origContent, new UTF8Encoding(false));
+        }
+
+        if (kind == "json" || kind == "zcodeJson")
+        {
+            var root = new Dictionary<string, object>();
+            if (origContent.Trim().Length > 0)
+            {
+                try
+                {
+                    var parsed = _json.DeserializeObject(origContent) as Dictionary<string, object>;
+                    if (parsed != null) root = parsed;
+                }
+                catch
+                {
+                    return _json.Serialize(new Dictionary<string, object> { { "ok", false }, { "error", "原配置文件不是合法 JSON，未做修改" } });
+                }
+            }
+            var entry = new Dictionary<string, object>();
+            entry["command"] = "node";
+            var args = new List<string>(); args.Add(mcpScript);
+            entry["args"] = args;
+
+            if (kind == "zcodeJson")
+            {
+                Dictionary<string, object> mcpObj = root.ContainsKey("mcp") ? (root["mcp"] as Dictionary<string, object>) : null;
+                if (mcpObj == null) { mcpObj = new Dictionary<string, object>(); root["mcp"] = mcpObj; }
+                Dictionary<string, object> serversObj = mcpObj.ContainsKey("servers") ? (mcpObj["servers"] as Dictionary<string, object>) : null;
+                if (serversObj == null) { serversObj = new Dictionary<string, object>(); mcpObj["servers"] = serversObj; }
+                serversObj["courseware-workbench"] = entry;
+            }
+            else
+            {
+                Dictionary<string, object> servers = root.ContainsKey("mcpServers") ? (root["mcpServers"] as Dictionary<string, object>) : null;
+                if (servers == null) { servers = new Dictionary<string, object>(); root["mcpServers"] = servers; }
+                servers["courseware-workbench"] = entry;
+            }
+            string outJson = SerializePrettyJson(root, 0);
+            using (var sw = new StreamWriter(cfgFile, false, new UTF8Encoding(false))) sw.Write(outJson);
+        }
+        else
+        {
+            string text = origContent.Replace("\r\n", "\n");
+            string[] lines = text.Split('\n');
+            var kept = new List<string>();
+            bool skip = false;
+            foreach (string rawLine in lines)
+            {
+                string t = rawLine.Trim();
+                if (t.StartsWith("[mcp_servers.courseware-workbench]")) { skip = true; continue; }
+                if (skip)
+                {
+                    if (t.StartsWith("[") && t.EndsWith("]") && !t.StartsWith("[mcp_servers.courseware-workbench.")) skip = false;
+                    else continue;
+                }
+                if (!skip) kept.Add(rawLine);
+            }
+            while (kept.Count > 0 && string.IsNullOrWhiteSpace(kept[kept.Count - 1])) kept.RemoveAt(kept.Count - 1);
+            kept.Add("");
+            kept.Add("[mcp_servers.courseware-workbench]");
+            kept.Add("command = \"node\"");
+            kept.Add("args = [\"" + mcpScript + "\"]");
+            kept.Add("");
+            string outToml = string.Join("\n", kept.ToArray());
+            using (var sw = new StreamWriter(cfgFile, false, new UTF8Encoding(false))) sw.Write(outToml);
+        }
+
+        return _json.Serialize(new Dictionary<string, object>
+        {
+            { "ok", true }, { "name", displayName }, { "path", cfgFile },
+            { "backupPath", backupPath }, { "hint", hint }
+        });
+    }
+
+    private static string SerializePrettyJson(object obj, int indent)
+    {
+        string pad = new string(' ', indent), pad2 = new string(' ', indent + 2);
+        if (obj is Dictionary<string, object>)
+        {
+            var d = (Dictionary<string, object>)obj;
+            if (d.Count == 0) return "{}";
+            var parts = new List<string>();
+            foreach (var kv in d) parts.Add(pad2 + "\"" + EscapeJsonStatic(kv.Key) + "\": " + SerializePrettyJson(kv.Value, indent + 2));
+            return "{\n" + string.Join(",\n", parts.ToArray()) + "\n" + pad + "}";
+        }
+        if (obj is System.Collections.IEnumerable && !(obj is string))
+        {
+            var parts = new List<string>();
+            foreach (var v in (System.Collections.IEnumerable)obj) parts.Add(pad2 + SerializePrettyJson(v, indent + 2));
+            if (parts.Count == 0) return "[]";
+            return "[\n" + string.Join(",\n", parts.ToArray()) + "\n" + pad + "]";
+        }
+        if (obj == null) return "null";
+        if (obj is bool) return ((bool)obj) ? "true" : "false";
+        if (obj is int || obj is long || obj is double || obj is decimal || obj is float) return Convert.ToString(obj, System.Globalization.CultureInfo.InvariantCulture);
+        return "\"" + EscapeJsonStatic(Convert.ToString(obj)) + "\"";
+    }
+
+    private static string EscapeJsonStatic(string s)
+    {
+        if (s == null) return "";
+        return s.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\r", "\\r").Replace("\n", "\\n").Replace("\t", "\\t");
+    }
+
     private async System.Threading.Tasks.Task<string> CaptureScreenshotBase64Async(double cropX, double cropY, double cropW, double cropH, bool fullWindow)
     {
         CoreWebView2 core = _webView != null ? _webView.CoreWebView2 : null;
@@ -2221,6 +2625,24 @@ internal sealed class MainForm : Form
         try { StopWatchingDir(); } catch { }
         try { StopLocalBridge(); } catch { }
         base.OnFormClosing(e);
+    }
+
+    protected override void OnClosed(EventArgs e)
+    {
+        base.OnClosed(e);
+        try { CwDataDir.CleanupEphemeral(); } catch { }
+    }
+
+    private void ShowInAppToast(string message)
+    {
+        try
+        {
+            CoreWebView2 core = _webView != null ? _webView.CoreWebView2 : null;
+            if (core == null) return;
+            string js = "(function(){try{var n=document.getElementById('notice');if(n){n.textContent=" + _json.Serialize(message) + ";n.hidden=false;setTimeout(function(){n.hidden=true},5000);}else{alert(" + _json.Serialize(message) + ");}}catch(e){}})()";
+            core.ExecuteScriptAsync(js);
+        }
+        catch { }
     }
 
     private void RequestWebExitPrompt()

@@ -287,7 +287,7 @@
   $('warning').textContent='';dialog.className='';
   const box=$('content');box.replaceChildren();
   const ta=element('textarea');ta.value=target.text||'';ta.style.cssText='width:100%;min-height:110px;margin-top:12px;font-size:14px;line-height:1.6';
-  box.appendChild(ta);box.appendChild(element('p','修改后会立即生效。如已导出给 AI，请重新点击「导出批注版给AI」。','sub')).style.marginTop='8px';
+  box.appendChild(ta);box.appendChild(element('p','修改后会立即生效。如已导出给 AI，请重新点击「导出给AI」。','sub')).style.marginTop='8px';
   const bSave=button('保存修改',()=>{
    const v=ta.value.trim();
    if(!v){$('warning').textContent='批注内容不能为空';return}

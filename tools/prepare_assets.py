@@ -55,6 +55,7 @@ def build_html():
     wb_mcp_pro = open(os.path.join(OUT_DIR, "wb_mcp_pro.js"), encoding="utf-8").read()
     wb_disabled_pages = open(os.path.join(OUT_DIR, "wb_disabled_pages.js"), encoding="utf-8").read()
     wb_motion = open(os.path.join(OUT_DIR, "wb_motion.js"), encoding="utf-8").read()
+    wb_settings = open(os.path.join(OUT_DIR, "wb_settings.js"), encoding="utf-8").read()
 
     # 1. Remove external Cloudflare beacon -> 100% offline.
     text, n = re.subn(
@@ -544,7 +545,7 @@ window.doUndo=doUndo;window.doRedo=doRedo;
     text = replace_once(
         text,
         "const initial=JSON.parse($('example').textContent);",
-        esc_js(wb_core) + chr(10) + esc_js(wb_anno) + chr(10) + esc_js(wb_ui) + chr(10) + esc_js(wb_loop) + chr(10) + esc_js(wb_mcp_client) + chr(10) + esc_js(wb_markup) + chr(10) + esc_js(wb_ps_tools) + chr(10) + esc_js(wb_format_tool) + chr(10) + esc_js(wb_tool_arbiter) + chr(10) + esc_js(wb_recent) + chr(10) + esc_js(wb_pro_suite) + chr(10) + esc_js(wb_diff_review) + chr(10) + esc_js(wb_locate_page) + chr(10) + esc_js(wb_page_box) + chr(10) + esc_js(wb_thumb_fix) + chr(10) + esc_js(wb_stability) + chr(10) + esc_js(wb_mcp_pro) + chr(10) + esc_js(wb_disabled_pages) + chr(10) + esc_js(wb_motion) + chr(10) + "const initial=JSON.parse($('example').textContent);",
+        esc_js(wb_core) + chr(10) + esc_js(wb_anno) + chr(10) + esc_js(wb_ui) + chr(10) + esc_js(wb_loop) + chr(10) + esc_js(wb_mcp_client) + chr(10) + esc_js(wb_markup) + chr(10) + esc_js(wb_ps_tools) + chr(10) + esc_js(wb_format_tool) + chr(10) + esc_js(wb_tool_arbiter) + chr(10) + esc_js(wb_recent) + chr(10) + esc_js(wb_pro_suite) + chr(10) + esc_js(wb_diff_review) + chr(10) + esc_js(wb_locate_page) + chr(10) + esc_js(wb_page_box) + chr(10) + esc_js(wb_thumb_fix) + chr(10) + esc_js(wb_stability) + chr(10) + esc_js(wb_mcp_pro) + chr(10) + esc_js(wb_disabled_pages) + chr(10) + esc_js(wb_motion) + chr(10) + esc_js(wb_settings) + chr(10) + "const initial=JSON.parse($('example').textContent);",
     )
 
     # FINAL SAFETY: move preview.srcdoc initialization to right after preview const declaration so late UI code can never block canvas init.
@@ -707,6 +708,74 @@ function magnify(v){
     _old_allow_chk = "allow=element('input');allow.type='checkbox';allow.checked=allowPlay;"
     if _old_allow_chk in text:
         text = text.replace(_old_allow_chk, "allow=element('input');allow.type='checkbox';allow.checked=allowPlay||codeDriven||hasDynamicScripts(model);", 1)
+
+    # --- Fix blank page insertion deadlock & enable multi-blank-page creation ---
+    # 1) freshBlankHtml: produce explicit page marker on body (<meta name="cw-blank-deck" content="1">) and give the initial section an explicit page class
+    _old_blank_body = "<body><section class=\"page\"></section></body></html>`"
+    assert _old_blank_body in text, "freshBlankHtml body anchor not found"
+    text = text.replace(_old_blank_body, "<body><section class=\"page\" data-wb-page=\"1\"></section></body></html>`", 1)
+
+    # 2) Never disable #addPage when here===model.body (whole-doc mode): clicking + auto-splits into pages instead of silently doing nothing
+    _old_add_dis = "$('addPage').disabled=here===model.body; $('addPage').title=here===model.body?'整页模式下请先设置分页':'在当前页后插入一页';"
+    assert _old_add_dis in text, "addPage disabled anchor not found"
+    text = text.replace(_old_add_dis, "$('addPage').disabled=false; $('addPage').title='在当前页后插入一页空白页';", 1)
+
+    # 3) Wrap addPage() so whole-doc body anchor seamlessly converts to section pages & inserts, with undo support
+    _old_add_fn_head = "function addPage(copy=false,anchor=here){\n if(!model||!roots.includes(anchor)||anchor===model.body||(copy&&deck))return;"
+    assert _old_add_fn_head in text, "addPage head anchor not found"
+    _new_add_fn_head = """function addPage(copy=false,anchor=here){
+ if(!model)return;
+ if(here===model.body||anchor===model.body){
+  // Whole-document mode (or single unsplit doc): convert current body content into Page 1 and insert a new blank Page 2 after it
+  structural(()=>{
+   const kids=Array.from(model.body.children).filter(c=>!['SCRIPT','STYLE','META','LINK','BASE'].includes(c.tagName));
+   // Only use clean page-split when body has top-level section/article blocks; otherwise wrap all body content into Page 1 shell
+   const docTag=(model.body.classList&&model.body.classList.contains('page'))?null:'section';
+   let firstPage=null;
+   const existingPages=kids.filter(c=>/^(SECTION|ARTICLE)$/.test(c.tagName));
+   if(existingPages.length>=1&&!model.body.hasAttribute('data-wb-whole-wrapper')){
+    // Body already has page-like blocks -> split by those blocks via detect
+    rule='body > section';
+   }else{
+    // Wrap current content into a first page section so nothing is lost
+    const wrap=model.createElement('section');wrap.className='page wb-blank-page';wrap.setAttribute('data-wb-page','1');
+    // If CSS had min-height:100vh etc., keep clean readable page frame
+    while(model.body.firstChild)wrap.appendChild(model.body.firstChild);
+    model.body.appendChild(wrap);
+    firstPage=wrap;
+   }
+   const baseRoot=(firstPage?firstPage:(existingPages[0]||model.body.firstElementChild))||model.body;
+   const blank=model.createElement('section');
+   blank.className=baseRoot.className&&baseRoot!==model.body?baseRoot.className:'page';
+   blank.setAttribute('data-wb-page','1');
+   blank.removeAttribute('style');
+   blank.appendChild(model.createElement('h2')).textContent='新页面';
+   baseRoot.after(blank);
+   here=blank;
+   // Re-derive roots for new page structure
+   try{const out=detect(model,'auto');if(out&&out.list&&out.list.length){roots=out.list;}}catch(_){}
+   if(!roots.includes(blank)){try{const out=detect(model,blank.parentElement===model.body?'body > section':rule||'auto');if(out&&out.list)roots=out.list}catch(_){}}
+   if(!roots.includes(blank))roots.push(blank);
+   here=roots.includes(blank)?blank:roots[roots.length-1];
+  });
+  return;
+ }
+ if(!roots.includes(anchor)){
+  try{const out=detect(model,rule||'auto');if(out&&out.list)roots=out.list}catch(_){}
+ }
+ if(!roots.includes(anchor)||(copy&&deck))return;"""
+    text = text.replace(_old_add_fn_head, _new_add_fn_head, 1)
+
+    # 4) Context menu when node===model.body (single whole page): also offer 「在下方插入一页」 & 「复制此页」 instead of locking them out
+    _cm_cmd = "command('stack','设置分页',pagination);command('code','编辑源码',editSource);"
+    assert _cm_cmd in text, "context menu command anchor not found"
+    text = text.replace(_cm_cmd, "command('insert','在下方插入一页',()=>addPage(false,node));" + _cm_cmd, 1)
+    text = text.replace("当前按整份网页编辑。设置分页后可移动、复制或删除页面。", "当前页面可直接点击下方「+」或右键「在下方插入一页」继续新建空白页。")
+
+    # Remove 「本地运行」 indicator badge from header per user request (no script depends on #offline)
+    _off_span = '<span id="offline"><i></i>本地运行</span>'
+    if _off_span in text:
+        text = text.replace(_off_span, '<!--cwOfflineBadgeRemoved-->', 1)
 
     with open(APP_HTML, "w", encoding="utf-8", newline="\n") as f:
         f.write(text)

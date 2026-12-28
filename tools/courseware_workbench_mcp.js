@@ -225,7 +225,7 @@ function candidatePorts() {
   const envPort = parseInt(process.env.CW_BRIDGE_PORT || '', 10);
   if (envPort) ports.push(envPort);
   try {
-    const pf = path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'CoursewareWorkbench', 'bridge_port.txt');
+    const pf = path.join(__dirname, 'bridge_port.txt');
     if (fs.existsSync(pf)) {
       const p = parseInt(fs.readFileSync(pf, 'utf8').trim(), 10);
       if (p && !ports.includes(p)) ports.push(p);

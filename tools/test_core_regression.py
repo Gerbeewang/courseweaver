@@ -31,7 +31,7 @@ try:
     for _ in range(20):
         hwnd = ctypes.windll.user32.FindWindowW(None, "课件工作台")
         if hwnd:
-            ctypes.windll.user32.ShowWindow(ctypes.c_void_p(hwnd), 6); break
+            ctypes.windll.user32.SetWindowPos(ctypes.c_void_p(hwnd), 0, -2600, 60, 1600, 1000, 0x0040); break
         time.sleep(0.1)
 
     ws = websocket.create_connection(ws_url, timeout=20, suppress_origin=True)

@@ -135,8 +135,8 @@ try:
 
     # Check MCP install info returns stable deployed path
     _, info_obj, _ = call_tool("get_mcp_install_info", {})
-    stable_mcp = os.path.join(os.environ["LOCALAPPDATA"], "CoursewareWorkbench", "mcp", "courseware_workbench_mcp.js")
-    check("MCP 安装信息返回稳定释放路径（非 E:\\ 开发硬编码）且文件真实存在", info_obj and info_obj.get("serverPath", "").endswith("courseware_workbench_mcp.js") and "workspace" not in info_obj.get("serverPath", "").lower() and os.path.exists(stable_mcp), info_obj)
+    stable_mcp = os.path.join(os.path.dirname(EXE), "mcp", "courseware_workbench_mcp.js")
+    check("MCP 安装信息返回稳定释放路径（非 E:\\ 开发硬编码）且文件真实存在", info_obj and info_obj.get("serverPath", "").endswith("courseware_workbench_mcp.js") and os.path.dirname(os.path.abspath(info_obj.get("serverPath", ""))).lower().endswith("mcp") and os.path.exists(stable_mcp), info_obj)
 
     # 2. Build full animated 3-page deck via batch
     deck_steps = [
