@@ -210,6 +210,7 @@
     return {ok:true,message:'已设置第 '+(idx+1)+' 页批注'};
    }
 
+   case 'set_active_page':
    case 'navigate_to_page':{
     if(!model)return {ok:false,error:'工作台当前没有打开课件'};
     const idx=resolvePageIndex(args);

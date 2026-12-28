@@ -247,7 +247,8 @@ const TOOLS = [
 ];
 
 // ---------------- Multi-window Safe Bridge Router ----------------
-let boundTargetWindow = null; // { windowId, port } — once bound, NEVER falls back to another window!
+let boundTargetWindow = null; // { windowId, port, explicit }
+let lastKnownWindowIds = null;
 
 function httpGetJson(url, timeoutMs = 1500) {
   return new Promise((resolve) => {
@@ -370,6 +371,14 @@ async function discoverLiveWindows() {
 
 async function resolveBridgeTarget(tool, args) {
   // Special handling handled outside: list_windows / set_target_window
+  if (boundTargetWindow && !boundTargetWindow.explicit) {
+    // If binding was automatic (when only 1 window existed), re-check live window count: if a 2nd window appeared, unbind & require explicit choice!
+    const winsNow = await discoverLiveWindows();
+    if (winsNow.length !== 1 || winsNow[0].windowId !== boundTargetWindow.windowId) {
+      boundTargetWindow = null; // drop automatic binding so user must confirm target among multiple windows
+    }
+  }
+
   if (boundTargetWindow) {
     // Verify bound window still alive AND port still belongs to that exact windowId (never hijacked by another process!)
     const h = await httpGetJson('http://127.0.0.1:' + boundTargetWindow.port + '/health', 1500);
@@ -403,7 +412,7 @@ async function resolveBridgeTarget(tool, args) {
     };
   }
   // Only ONE window open -> convenient zero-friction direct connection (auto-bind for consistency)
-  boundTargetWindow = { windowId: wins[0].windowId, port: wins[0].port };
+  boundTargetWindow = { windowId: wins[0].windowId, port: wins[0].port, explicit: false };
   return { ok: true, port: wins[0].port, windowId: wins[0].windowId };
 }
 
@@ -854,7 +863,7 @@ async function handleToolCall(name, args) {
     if (!target) {
       return { ok: false, error: '未找到指定的目标窗口（windowId=' + (args.windowId || '') + '）。当前存活窗口：' + wins.map((w) => w.windowId + ' (' + (w.fileName || w.title) + ')').join('、'), availableWindows: wins };
     }
-    boundTargetWindow = { windowId: target.windowId, port: target.port };
+    boundTargetWindow = { windowId: target.windowId, port: target.port, explicit: true };
     return {
       ok: true,
       boundWindow: target,
