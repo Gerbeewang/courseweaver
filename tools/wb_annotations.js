@@ -427,12 +427,14 @@
   drawNotesPanelContent();
  }
 
- function switchTab(tab){
+ function switchTab(tab,opts){
   activeTab=tab;
   document.body.classList.toggle('wbNotesMode',tab==='notes');
   renderTabUI();
-  if(tab==='notes'){
-   setTimeout(()=>{const ta=$('wbNoteMainInput');if(ta)ta.focus({preventScroll:true})},30);
+  // Only focus the input box when explicitly requested (e.g. user chose '批注此页' from context menu).
+  // Plain tab click never steals focus from whatever the user was doing (typing shortcut / editing canvas).
+  if(tab==='notes'&&opts&&opts.focusInput){
+   setTimeout(()=>{const ta=$('wbNoteMainInput');if(ta)ta.focus({preventScroll:true})},60);
   }
  }
  function openMcpGuideDialog(){
@@ -719,7 +721,7 @@
     closePageMenu(true);
     // Ensure current page becomes the target node so annotation applies to THIS page
     if(here!==node)navigate(node);
-    switchTab('notes');
+    switchTab('notes',{focusInput:true});
     setTimeout(()=>{const ta=$('wbNoteMainInput');if(ta)ta.focus()},50);
    });
    item.type='button';item.dataset.command='annoPage';item.setAttribute('role','menuitem');

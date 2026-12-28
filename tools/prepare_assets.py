@@ -52,6 +52,7 @@ def build_html():
     wb_thumb_fix = open(os.path.join(OUT_DIR, "wb_thumb_fix.js"), encoding="utf-8").read()
     wb_stability = open(os.path.join(OUT_DIR, "wb_stability.js"), encoding="utf-8").read()
     wb_disabled_pages = open(os.path.join(OUT_DIR, "wb_disabled_pages.js"), encoding="utf-8").read()
+    wb_motion = open(os.path.join(OUT_DIR, "wb_motion.js"), encoding="utf-8").read()
 
     # 1. Remove external Cloudflare beacon -> 100% offline.
     text, n = re.subn(
@@ -271,16 +272,27 @@ function pagination(){
  choice=sel.lastChild;field=css.lastChild;box.append(sel,css)
 }
 function editSource(){
- let text,original=toHTML(model);
+ let text,original='';
  const box=ask('编辑 HTML 源码','修改 HTML 代码。应用后所有撤销记录保留，按 Ctrl+Z 可退回。','应用源码',()=>{
+  if(text.dataset.loading==='1'){throw Error('源码正在载入，请稍候 1 秒再点应用。')}
   if(text.value!==original){
    const snap=snapshotDoc();snap.verBefore=verNow;snap.savedVer=savedVer;
    loadHtmlInternal(text.value,filename,false,{selector:rule,page:roots.indexOf(here),size:$('size').value,compact,keepHistory:true,keepKnownPath:true});
-   verNow=++verSeq;changed=verNow; // new state has a fresh version so dirty != saved
+   verNow=++verSeq;changed=verNow;
    pushBigSnapshot(snap,'编辑源码');
   }
  });
- dialog.classList.add('wide');text=element('textarea');text.id='sourceCode';text.setAttribute('aria-label','HTML 源码');text.value=original;text.spellcheck=false;box.append(text)
+ dialog.classList.add('wide');
+ text=element('textarea');text.id='sourceCode';text.setAttribute('aria-label','HTML 源码');
+ text.placeholder='正在准备源码编辑器…';text.spellcheck=false;text.dataset.loading='1';text.readOnly=true;
+ box.append(text);
+ setTimeout(()=>{
+  try{
+   if(!text.isConnected)return;
+   original=toHTML(model);
+   text.value=original;text.readOnly=false;text.dataset.loading='0';text.placeholder='';
+  }catch(e){text.placeholder='载入失败：'+(e.message||e)}
+ },40);
 }
 """)
 
@@ -467,7 +479,7 @@ window.doUndo=doUndo;window.doRedo=doRedo;
     text = replace_once(
         text,
         "const initial=JSON.parse($('example').textContent);",
-        esc_js(wb_core) + chr(10) + esc_js(wb_anno) + chr(10) + esc_js(wb_ui) + chr(10) + esc_js(wb_loop) + chr(10) + esc_js(wb_mcp_client) + chr(10) + esc_js(wb_markup) + chr(10) + esc_js(wb_ps_tools) + chr(10) + esc_js(wb_format_tool) + chr(10) + esc_js(wb_tool_arbiter) + chr(10) + esc_js(wb_recent) + chr(10) + esc_js(wb_pro_suite) + chr(10) + esc_js(wb_diff_review) + chr(10) + esc_js(wb_locate_page) + chr(10) + esc_js(wb_thumb_fix) + chr(10) + esc_js(wb_stability) + chr(10) + esc_js(wb_disabled_pages) + chr(10) + "const initial=JSON.parse($('example').textContent);",
+        esc_js(wb_core) + chr(10) + esc_js(wb_anno) + chr(10) + esc_js(wb_ui) + chr(10) + esc_js(wb_loop) + chr(10) + esc_js(wb_mcp_client) + chr(10) + esc_js(wb_markup) + chr(10) + esc_js(wb_ps_tools) + chr(10) + esc_js(wb_format_tool) + chr(10) + esc_js(wb_tool_arbiter) + chr(10) + esc_js(wb_recent) + chr(10) + esc_js(wb_pro_suite) + chr(10) + esc_js(wb_diff_review) + chr(10) + esc_js(wb_locate_page) + chr(10) + esc_js(wb_thumb_fix) + chr(10) + esc_js(wb_stability) + chr(10) + esc_js(wb_disabled_pages) + chr(10) + esc_js(wb_motion) + chr(10) + "const initial=JSON.parse($('example').textContent);",
     )
 
     # FINAL SAFETY: move preview.srcdoc initialization to right after preview const declaration so late UI code can never block canvas init.
