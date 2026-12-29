@@ -7,7 +7,7 @@ CourseWeaver（课件工作台）是一个 Windows 桌面软件，用来编辑�
 > - **运行平台**：Windows 10 / 11（64 位）
 > - **运行要求**：系统装有 Microsoft Edge WebView2 Runtime（Windows 11 默认自带）。没有的话软件启动会提示，去[微软官网](https://developer.microsoft.com/microsoft-edge/webview2/)下载 **Evergreen Standalone Installer（x64）** 免费安装即可。
 > - **许可证**：MIT（详见 [LICENSE](LICENSE)）。
-> - **直接下载免安装 EXE**：到 [GitHub Releases](https://github.com/yy1335574510/courseweaver/releases/latest) 下载最新的 `courseweaver-v*.zip`，解压后直接双击 `课件工作台.exe` 即可运行（单文件绿色版，无需安装 .NET，Windows 11 自带所需 WebView2 内核）。也可以自行 **从源码编译**（见下文）。
+> - **直接下载免安装 EXE**：到 [GitHub Releases](https://github.com/ShanUmx/courseweaver/releases/latest) 下载最新的 `courseweaver-v*.zip`，解压后直接双击 `课件工作台.exe` 即可运行（单文件绿色版，无需安装 .NET，Windows 11 自带所需 WebView2 内核）。也可以自行 **从源码编译**（见下文）。
 > - **提示**：Windows 首次运行未签名的开源 EXE 可能弹出 SmartScreen「Windows 已保护你的电脑」提示，点击「更多信息」→「仍要运行」即可（不放心的话建议自己从源码编译）。软件不强制关联 `.html` 后缀（双击 `.html` 默认用浏览器打开），在软件里点「打开」或把文件拖进窗口即可。
 
 ![主编辑界面](docs/images/01-editor.png)
