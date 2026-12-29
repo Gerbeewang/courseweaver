@@ -141,7 +141,7 @@ const TOOLS = [
       type: 'object',
       properties: {
         steps: { type: 'array', items: { type: 'object' }, description: '步骤数组，每项 {tool:"...", args:{...}}' },
-        stopOnError: { type: 'boolean', description: '遇错立即停止并回滚（默认 true）' },
+        stopOnError: { type: 'boolean', description: 'true（默认）=任一步失败立即停止并回滚未落盘的文档修改（外部副作用如已写盘文件不回滚）；false=跳过失败步骤继续执行剩余步骤，结果合并为一次撤销' },
         label: { type: 'string', description: '撤销记录说明文字' },
       },
       required: ['steps'],

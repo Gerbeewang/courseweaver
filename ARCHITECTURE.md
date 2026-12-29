@@ -1,78 +1,119 @@
-# 课件工作台 — 架构说明（给接手工程师）
+# 架构说明（给要改代码的人）
 
-> 面向第一次接触本项目的工程师：先读这一页，再进代码。避免踩已经踩过的坑。
+这份文档描述课件工作台**当前的实现**（v1.8.3+）。第一次接触代码前建议先读完本文，能省掉很多摸索的时间。
 
-## 1. 这是什么
+## 1. 整体形态
 
-把单个 HTML 课件变成 Windows 桌面编辑器：`课件工作台.exe`（C# WinForms + WebView2 单文件，运行时把内嵌的 `app.html` 释放到 `%LOCALAPPDATA%\CoursewareWorkbench\web\<ver>_<hash>` 运行）。
+它是一个 Windows 单文件 EXE（`课件工作台.exe`），外壳是 **C# WinForms + Microsoft Edge WebView2**，界面和编辑器逻辑全部是 **HTML + 原生 JS**。
 
-- **不使用 npm / 打包器 / 前端框架**：所有 JS 模块都是普通脚本，拼接进同一个 `<script>`，共享一个顶层闭包（IIFE）的词法作用域。
-- **不使用 C# 包管理器**：`tools/csc.exe`（.NET Framework 4.0 编译器，**只支持 C# 5 语法**：不能用 `?.`、字符串插值、`async` 里 `catch` 内 `await`）。
+- **没有 npm、没有 webpack/vite、没有前端框架**：前端代码是普通 `<script>`，构建时用 Python 拼成一个大文件，内嵌进 EXE 的资源里。
+- **C# 编译器用系统自带的 .NET Framework 4.0 `csc.exe`**：只支持 C# 5 语法（详见 CONTRIBUTING.md）。
+- **运行时解包位置**（都在 EXE 同级目录下，不写 `%LOCALAPPDATA%`）：
+  - 原生加载器 `WebView2Loader.dll` 释放到 `cw_runtimebin\<版本号>\`；
+  - 界面资源 `app.html`、`app.ico` 释放到 `cw_runtime\web\<版本号>_<app.html的SHA256前12位>\`，通过 `SetVirtualHostNameToFolderMapping` 映射为虚拟域名 `https://editor.local/app.html?v=<版本号>` 加载（WebView2 把它当作普通 https 站点，而不是有诸多限制的 `file://`）；
+  - MCP 脚本释放到 EXE 同级的 `mcp\courseware_workbench_mcp.js`。
+  - WebView2 的浏览器配置文件放在用户指定的数据目录下（`WebView2Profiles/win_pid...`），未指定时放在系统临时目录（`%TEMP%` 下的 `CW_Profile_Ephemeral_*` 或 `CW_SessTemp`，整个进程退出后清理）。
 
-## 2. 目录与真实数据流
+## 2. 构建时前端是怎么拼起来的
+
+`shell/prepare_assets.py` 是唯一负责拼装前端资源的脚本：
+
+1. 读取 `src/base.html`（基础编辑器 HTML 骨架，包含三栏布局、原生 `detect`/`setupPages`/`render`/`travel` 等函数）。
+2. 按字符串锚点（如 `function saveProject(){` 到 `function help(){` 区间）替换/改写基底里的部分原生函数，加入统一撤销栈、快照恢复等逻辑。
+3. 读取**硬编码列表**中的 21 个 `src/app/` 模块（在 `prepare_assets.py` 中逐个变量读取，最后拼接到主 `<script>` 的顶层 IIFE 内部、`const initial = JSON.parse($('example').textContent);` 这一行**之前**）。注意：往 `src/app/` 新增 `wb_xxx.js` 不会自动被拼进去，必须同时在 `prepare_assets.py` 和 `shell/build.py` 的 `JS_MODULES` 里加上。
+4. 把 `<script>` 里的字面 `</script` 转义为 `<\/script`，输出 `build/app.html`。
+
+因为所有 `wb_*.js` 都在**同一个顶层闭包**里执行，它们共享词法变量：
+
+- `model`（`Document` 实例，课件真正内容在这棵 DOM 树上改）、`roots`（识别出的页面元素数组）、`here`（当前页元素）、`rule`（分页选择器）。
+- `past` / `future`（统一撤销/重做栈）、`verNow` / `savedVer`（当前版本号与保存基线，`verNow !== savedVer` 即未保存）。
+- `preview`（主画布 iframe `#screen` 的 DOM 引用）、`mirror`（主画布里复制的预览文档）。
+
+> **最容易踩的坑**：`nativeHost` 是顶层 `const` 声明的词法变量，**不在 `window` 上**（写 `window.nativeHost` 得到 `undefined`）。模块里直接用 `nativeHost` 即可。改 `model` 或结构后记得重新对齐 `roots`（`window.__mcpSyncRootsFromDom` 就是做这件事的）。
+
+### 模块拼接顺序（后加载的模块可以包装先加载的函数）
+
+当前顺序（硬编码在 `prepare_assets.py` 模块读取段和末尾拼接串中，同时 `shell/build.py` 的 `JS_MODULES` 也需保持一致）：
 
 ```
-tools/
-  Program.cs            # WinForms 外壳：WebView2 加载、消息桥、文件监听、MCP HTTP 桥、资源解析器
-  prepare_assets.py     # 读原始 HTML + 各 wb_*.js 模块，拼成 app.html，并做若干原文 patch
-  build.py              # node --check 各模块 → 拼完整脚本再 check → csc 编译 → smoke_gate.py 冒烟测试
-  smoke_gate.py         # 启动编译好的 exe，验证画布第 1 页渲染、点卡片 3 切到第 3 页、标注栏存在
-  test_boundaries.py    # 30 个真实分页/渲染边界回归测试（CDP 驱动，后台最小化运行）
-  test_core_regression.py # 核心工具与功能回归（光标、定位、框选、纯净导出、禁用/克隆页等）
-  test_motion_ux.py     # 动效、减少动态、窄宽屏、深色系与源码弹窗响应回归
-  wb_*.js               # 功能模块（拼接顺序见 prepare_assets.py，越靠后的模块能包覆前面模块的函数）
-release/
-  mcp/courseware_workbench_mcp.js  # 纯 Node.js stdio MCP Server（零 npm 依赖），通过 127.0.0.1 本地桥接管软件
+wb_core → wb_annotations → wb_ui → wb_loop → wb_mcp_client → wb_markup
+→ wb_ps_tools → wb_format_tool → wb_tool_arbiter → wb_recent → wb_pro_suite
+→ wb_diff_review → wb_locate_page → wb_page_box → wb_thumb_fix → wb_stability
+→ wb_mcp_pro → wb_disabled_pages → wb_motion → wb_settings → wb_multiwindow
 ```
 
-## 3. 最重要的 6 条不变量（改了必坏的历史教训）
+**已知的认知成本（接手者请注意）**：部分核心函数存在多层包装（包装链），例如 `render` 被 `wb_markup.js`（`:836`）和 `wb_stability.js`（`:608`）先后重赋值包装；`mountMini` 缩略图函数在 `wb_thumb_fix.js` 重赋值后又在 `wb_stability.js`（`:625`）被二次包装。修改这些函数前，先全局搜一下同名函数还有哪些包装，不要绕过现有链条直接改最内层导致外层的后处理失效。
 
-1. **所有 `wb_*.js` 都拼接在主 IIFE 内部、`const initial=JSON.parse(...)` 之前**：
-   - 模块里能直接读写词法变量 `model`、`roots`、`here`、`preview`、`mirror`、`replica`、`past`、`future`、`verNow`、`verSeq`、`savedVer`、`marked`、`writing`、`knownSavePath`、`nativeHost`。
-   - **注意：`nativeHost` 是 `const` 词法变量，不在 `window` 上**。写 `window.nativeHost` 恒为 `undefined`（这个坑曾导致导出后的文件夹监听永远不开）。
-   - 模块可以 `const orig = render; render = function(...) { ... }` 包装核心函数，**但当前存在多层包装链**（详见下文「历史包袱」），新增功能优先用暴露的 API 或挂 DOM 事件，不要再叠包装。
-2. **`element(tag, text, cls)` 的第二个参数是 `textContent` 不是 class**。传类名会把它变成可见文字印在界面上。
-3. **任何标签内字符串都不能出现字面 `</script`**（HTML 解析器会提前闭合脚本），由 `esc_js()` 转成 `<\/script`。Python 拼 JS 字符串时永远用 `chr(10)` 或 raw string，别让 `"\n"` 变成字符串里的真实换行。
-4. **`#tag` 和右侧原 `h2` 不能从 DOM 删除**（原版 `inspect()` 会写 `$('tag').textContent`），只能 `display:none` 隐藏。
-5. **不要给 `html, body` 加 `scrollbar-gutter: stable`**：会永久留出 15px 空白，导致所有 `position:fixed; inset:0` 的全屏层右边和底边对不齐。
-6. **撤销/历史**：统一走 `past` / `future` + `verNow` / `savedVer`（`verNow !== savedVer` 即未保存）。
-   - 结构/跨页变更用 `snapshotDoc()` 存全量 `html` 压入 `kind:'custom'`；
-   - 单属性改动用 `record({back, forward}, token)` 压入 `kind:'inc'`（`token` 相同且间隔 <900ms 合并）；
-   - 批注用 `kind:'anno'`，圈画用 `kind:'mark'`。`travel(from,to,undo)` 分发处理这几类。
+## 3. 桌面外壳与多标签架构（`shell/Program.cs`）
 
-## 4. 当前已知历史包袱（审计结论，供后续重构参考）
+### 标签 = 独立的 WebView2 实例
 
-### 4.1 函数多层包装链（高认知成本）
-`prepare_assets.py` 改了主脚本后，各 `wb_*.js` 又在外层反复重赋值包装同名函数（按注入顺序层层套娃）：
-- `render`：原版 → `wb_markup.js`（延时重画圈画层）→ `wb_thumb_fix.js`（修 `.reveal`）→ `wb_stability.js`（唯一 UID + 画布可见性修复）被**包 3 层**。
-- `drawList` / `update`：`wb_annotations.js` → `wb_disabled_pages.js` 各被**包 2 层**。
-- `managePages`：`wb_annotations.js` 插入「批注此页」 → `wb_disabled_pages.js` 插入「禁用此页」和「多选克隆」。
-- `play`：`wb_ui.js`（绑 Esc）→ `wb_disabled_pages.js`（隐藏禁用页）。
-- `mountMini`：原版 → `wb_thumb_fix.js`（整套重写）→ `wb_stability.js`（再包一层加图片解析）→ 且原 `mountMini` 死代码仍在 `app.html` 里。
+`MainForm` 里维护 `_tabs`（`List<TabItem>`）和 `_activeTab`：
 
-**接手建议**：阅读某个核心函数行为时，先用 `grep -n "xxx = function\|function xxx(" tools/wb_*.js` 看全链路。长期应收敛为「原版只做一件事 + 明确的钩子回调」，消除多层 monkey-patch。
+- **每个 `TabItem` 持有自己的 `WebView2` 控件**。这是有意设计：每个标签的 `past/future` 撤销闭包、`pageNotes`/`markNotes`（批注平时存在内存 Map/数组里）、DOM 状态、`scroll` 和缩放天然隔离，切换标签时**不需要序列化和重载网页**。
+- **标签栏是原生 WinForms 面板** `_tabStrip`（自绘 GDI+，位于窗口最上方 `Dock=Top`）。注意：用 CDP 的 `Page.captureScreenshot` 截不到这个原生标签栏（它只截网页内容），要看整个窗口得用 Win32 `PrintWindow` 或屏幕截图。
+- **标签切换（`SwitchToTab`）用 Z-order 切换而不是隐藏**：
+  - 把所有非激活标签保留在层级下方，把目标标签提到最上面（`SetWindowPos(..., HWND_TOP, ..., SWP_NOACTIVATE)`）。
+  - 切换目标若处于休眠状态则调用 `CoreWebView2.Resume()`。
+  - 切走的标签延迟 1.2 秒后才调用 `TrySuspendAsync()`（防止用户连续按 `Ctrl+Tab` 反复休眠唤醒）。这一改动把 58 页课件的切标签延迟从 80–116 ms 降到了约 12 ms。
 
-### 4.2 21 个常驻 `setInterval` 轮询（高频后台唤醒）
-代码里用定时器弥补「状态不同步」：80ms 同步 zoom 变量、100ms 重贴光标样式、160ms 强制唯一激活按钮状态、500ms 查 model 是否变了、900ms 重新挂载定位按钮、1200ms 重新挂菜单项、1500ms 重新挂载分页下拉等。
-其中相当一部分**有对应的真实事件可订阅**（`load` 事件、MutationObserver 精确监听、点击/自定义事件），轮询是历史迭代中为了快速止血留下的权宜之计，属于可以安全替换的历史包袱（方案见性能审计报告）。
+### 拆出独立窗口与跨窗口移动（零重载搬移）
 
-### 4.3 CSS `!important` 大战（739 处）
-`wb_markup.js`（288 处）、`wb_ui.js`（95 处）等多处 CSS 注入反复互相覆盖（`overflow`、`height`、`padding`、`display`），只能靠后注入和 `!important` 赢。属于历史多轮补丁叠加的包袱。理想状态是只保留 `prepare_assets.py` 生成的一套权威样式表。
+- `TabItem.HostForm` 记录这个标签**当前**属于哪个 `MainForm`。
+- 同进程内移动标签（`ImportLiveWebViewTabAsync` / `ImportLiveWebViewTabAtIndexAsync`）只是把 `TabItem` 从源窗口的 `_tabs` 移到目标窗口的 `_tabs`，把 `WebView` 控件从一个 Form 的 `Controls` 移除再 Add 到另一个 Form，并更新 `tab.HostForm`。
+- 所有事件回调（`WebMessageReceived`、`TabAcceptLoop`、标题同步）**都必须通过 `tab.HostForm` 找当前宿主窗口**，不能写死闭包里的 `this`——否则标签搬到窗口 B 后，它的消息还会发给窗口 A。
+- `openNewWindowReq`（顶部「标签页 → 新建空白独立窗口」菜单、快捷键 `Ctrl+N`）在**同一进程**内直接 `new MainForm(...).Show()`。共享同一个 `CoreWebView2Environment`（`_sharedEnv`），所以新开独立窗口只要几十毫秒，且支持 OLE 拖拽互传标签（`DoDragDrop`）。
+- 跨进程移动（例如和 `--new-window` 启动的另一个独立进程合并）才走兜底方案：导出 HTML（经 `__annoSyncOutput` 嵌入批注）写入临时 JSON 文件 → 目标进程后台建新标签加载并 `restoreSnapshot` 恢复页码/分页规则 → 成功后关闭源标签。
 
-### 4.4 历史死代码
-- 原版 `#pages .pageCard.paused` 样式在原版中从未被 JS 使用（纯样式残留），已在 v1.5.1 被「禁用此页」正式启用。
-- `wb_thumb_fix.js` 重写 `mountMini` 后，原版 `mountMini`（约 1.4KB）仍在主脚本里作为初始实现执行一次再被覆盖。
-- `wb_pro_suite.js` 中旧的 `hookExportForEvidence` 包装 `__loopApi.exportForAi` 已被后来直接包装 `nativeHost.writeFile` 的方案取代（旧函数在重写时已被移除，注意保持单一路径）。
+### 窗口编号不重号
 
-## 5. 构建与发布
+- 窗口显示编号 `_winNum` 由 `WindowNumAllocator` 通过**独占文件锁**（`<EXE_dir>/mcp/winnum_locks/winnum_<N>.lock`，`FileShare.None`）分配最小空闲整数。
+- 每个 `MainForm` 关掉时只释放自己占的那个文件锁（`OnClosed` 里 `ReleaseOne`），进程被强杀时由操作系统释放句柄。正常并发规模下编号不会重复，空出来的号码还能被新窗口接着用（上限搜索 999 个锁位，极端情况下超过 999 个同时窗口或锁目录无权限时才走 PID 兜底号）。
 
-```bash
-cd tools
-python -I build.py
+### 启动合并（双击 EXE / 双击 HTML 变成新标签）
+
+- 默认（无 `--new-window` 且环境变量 `CW_ALLOW_MULTI_INSTANCE != 1`）启动新进程时，会先通过 `FindAnyLiveWorkbenchWindow` 查找已运行的用户窗口（排除带 `CW_TEST_ISOLATED` 属性的测试窗口，**不按屏幕坐标排除**，因为副屏 X 坐标可能为负数）。
+- 找到后通过 `WM_COPYDATA` 发送 `openInHost` 消息给宿主进程开新标签，然后当前启动进程直接退出。
+- 测试脚本必须设置 `CW_ALLOW_MULTI_INSTANCE=1` 来隔离。
+
+## 4. MCP 桥接路由（精确到标签）
+
+```
+AI Client --stdio--> courseware_workbench_mcp.js (Node.js)
+    │
+    │ HTTP POST http://127.0.0.1:<tab_port>/exec
+    │ body: { tool, args, expectedWindowId: tabId }
+    ▼
+TabItem 自己的 HttpListener（StartBridgeForTab，端口从 17863 起自动探测空闲）
+    │
+    │ 校验 tab 未关闭 && expectedWindowId == tab.TabId
+    ▼
+CoreWebView2.PostWebMessageAsString({action:'mcpExec', callId, tool, args})
+    │
+    ▼
+该标签页 JS 执行 -> postMessage({type:'mcpBridgeResult', callId, result})
 ```
 
-自动执行：模块语法与非空检查（<1000 字节判失败）→ 完整拼接脚本 `node --check` → `csc.exe` 编译 → `smoke_gate.py` 真实启动测试。全部通过才算成功。
+- **注册表发现**：每个标签往 `<EXE_dir>/mcp/ports/<tabId>.json` 写一个注册文件（含 `windowId = tabId`、`winNum`、`port`、`pid` 等），MCP Server 扫描这个目录并用 `/health` 存活验证。
+- **无头浏览器自检**：`capture_screenshot`（`mode="live"`）和 `eval_in_live` 在 Node 侧通过 Edge `--headless=new` 独立运行（读取 `DevToolsActivePort` 后用内置 WebSocket 走 CDP），不经过 C# 窗口。
+- **非交互保存**：`save_workbench` 传 `saveAsPath` 时在 `wb_mcp_pro.js` 中通过 C# `writeToPathReq` 直接写文件，不走保存对话框。
 
-版本号：改 `Program.cs` 里的 `AssemblyVersion("x.y.z.0")` 与 `version.txt`（UTF-8 BOM，`1,5,2,0` 格式）后重新 `build.py`，并同步到：
-- 项目根目录 `课件工作台.exe`
-- `D:\Users\zy960\Downloads\课件工作台.exe`（用户常用副本）
+## 5. 撤销、批注与保存的几个不变量
+
+1. **统一时间线 `past` / `future`**：
+   - `kind:'inc'`：增量闭包（`back`/`forward`），适用于连续打字等操作。注意闭包引用当时的 DOM 节点。
+   - `kind:'custom'`：全量 HTML 快照（`snapshotDoc()` / `restoreSnapshot`），用于整页替换、插页、分页规则变更等结构变化。
+   - `kind:'anno'` / `kind:'mark'`：文字批注 / 图钉圈画批注变更。
+   - `kind:'rule'`：分页规则切换（`wb_stability.js` 记录 `oldRule/newRule`）；`kind:'homeSwitch'`：返回起始页与恢复文档切换。
+   `travel(from,to,undo)` 根据这 6 种 `kind` 分发处理。
+   - `verNow !== savedVer` 代表有未保存修改；`isDirty()` 和 `wb_pro_suite.js` 的 `window.__desktopIsDirty()` 都基于这个判断（后者还会把未保存的批注历史算进去）。
+2. **批注存储的两面性**：`pageNotes` 和 `markNotes` 在编辑时存在 JS 内存里，`toHTML(model)` **不会**自动把它们写进 HTML！必须调用 `window.__annoSyncOutput(html)` 才会嵌入 `<script id="__wbPageNotes">` 和 `__wbMarkupNotes`。导出和跨进程转移标签时务必过这一层。
+3. **编辑画布不跑脚本**：`#screen` 里的预览（`cleanPreview`）会禁用 `<script>` 和动画，防止课件脚本篡改编辑状态。要看脚本效果用 `#player`（预览剧场）、MCP 无头渲染或导出后的 HTML。
+
+## 6. 已知历史包袱与改进方向
+
+如果后续有精力重构，这几处最值得下手：
+
+1. **函数包装链过深**：`render`、`drawList`、`setupPages`、`play` 等在多个 `wb_*.js` 里被层层包装。后续可以收敛成单一的事件总线或钩子列表（`beforeRender` / `afterRender`），每个模块只注册回调，不再重赋值全局函数。
+2. **`prepare_assets.py` 字符串锚点替换脆弱**：它用字符串位置替换 `base.html` 里的函数体，一旦 `base.html` 内部格式改动会导致锚点找不到而中断构建（构建会主动报错，不会静默出错）。长期可以把基底里的钩子抽成正式接口。
+3. **`Program.cs` 单文件偏大**：多标签管理、MCP 桥接、原生对话框、资源下载解析、设置与 MCP 客户端写入都集中在一个类里。未来可拆成 `TabManager.cs`、`BridgeServer.cs`、`McpClientInstaller.cs` 等分部类（`partial class MainForm`），保持 `build.py` 只需把多个 `.cs` 一起传给 `csc.exe` 即可。
