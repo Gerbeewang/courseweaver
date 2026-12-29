@@ -31,7 +31,7 @@ const nativeHost=(()=>{
 
  window.__desktopOpenContent=(content,name,confirmOverwrite,filePath)=>{
   if(typeof content!=='string')return;
-  const open=()=>{try{openHtmlSwitch(content,name||'网页.html',{knownPath:filePath||'',dirty:false,initialClean:true})}catch(e){note(e.message||'文件打开失败')}};
+  const open=()=>{try{openHtmlSwitch(content,name||'untitled.html',{knownPath:filePath||'',dirty:false,initialClean:true})}catch(e){note(e.message||'文件打开失败')}};
   if(confirmOverwrite!==false&&model)openWithConfirm(open);
   else open();
  };
@@ -87,7 +87,7 @@ function snapshotDoc(){
   here:Math.max(0,roots.indexOf(here)),
   size:$('size').value||'auto',
   compact:!!compact,
-  filename:filename||'网页.html',
+  filename:filename||'untitled.html',
   filePath:knownSavePath||'',
   savedVer:savedVer,
   verBefore:verNow,
@@ -214,7 +214,7 @@ async function saveWorkbenchCopy(){
   let hForShell=toHTML(model);if(window.__annoSyncOutput){try{hForShell=window.__annoSyncOutput(hForShell)}catch(e){}}
   const state={html:hForShell,name:filename,selector:rule,page:roots.indexOf(here),size:$('size').value,compact,sample:false,extraNotes:window.__annoSnapshotExtra?window.__annoSnapshotExtra():''};
   const code=wrapProject(state);
-  const outName=filename.replace(/\.html?$/i,'').replace(/[\\/:*?"<>|]/g,'_')+'_课件.html';
+  const outName=filename.replace(/\.html?$/i,'').replace(/[\\/:*?"<>|]/g,'_')+'_courseware.html';
   const res=await nativeHost.writeFile(outName,'project',code,'');
   if(res&&res.ok){
    markSavedBaseline(res.path||knownSavePath);
@@ -253,7 +253,7 @@ function exportHtmlDialog(){
    else note('导出失败：'+((res&&res.error)||''));
   });
  });
- const field=inputField('文件名',filename.replace(/\.html?$/i,'')+'_已编辑.html',()=>{});filenameInput=field.lastChild;
+ const field=inputField('文件名',filename.replace(/\.html?$/i,'')+'_edited.html',()=>{});filenameInput=field.lastChild;
  const label=element('label','','check');allow=element('input');allow.type='checkbox';allow.checked=allowPlay;label.append(allow,'保留原脚本运行，启用动画和互动');
  box.append(field);
  if(codeDriven)box.append(label,element('p','仅对可信文件勾选。'+(deck?'这份课件需要脚本才能翻页和互动。不勾选时将导出静态长页。':'不勾选时将禁用脚本，动态内容和翻页可能失效。'),'tip note'));
@@ -462,8 +462,8 @@ addPage=function(copy=false,anchor=here,opts){
   // Determine target destination description
   let knownPath='';
   try{knownPath=(typeof knownSavePath==='string')?knownSavePath:''}catch(_){}
-  let fname='未命名.html';
-  try{fname=(typeof filename==='string'&&filename)?filename:'未命名.html'}catch(_){}
+  let fname='untitled.html';
+  try{fname=(typeof filename==='string'&&filename)?filename:'untitled.html'}catch(_){}
   const shortDir=knownPath?(knownPath.length>46?'…'+knownPath.slice(knownPath.length-43):knownPath):'';
   const destText=knownPath?('将保存到：'+shortDir):'尚未指定保存位置，点击后让你选择保存位置';
 

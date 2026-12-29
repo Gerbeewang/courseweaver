@@ -177,7 +177,7 @@
    try{note('MCP 配置已复制到剪贴板')}catch(_){}
   };
   const bSave=document.createElement('button');bSave.type='button';bSave.className='cwSetBtn';bSave.textContent='保存配置文件到本地';
-  bSave.onclick=()=>{try{nativeHost.writeFile('课件工作台-MCP配置.json','export',codeBox.textContent,'').then(r=>{if(r&&r.ok)note('已保存配置文件')})}catch(_){}};
+  bSave.onclick=()=>{try{nativeHost.writeFile('courseware-mcp-config.json','export',codeBox.textContent,'').then(r=>{if(r&&r.ok)note('已保存配置文件')})}catch(_){}};
   row.append(bCopy,bSave);card2.appendChild(row);
 
   // Script path + open folder button

@@ -210,7 +210,7 @@ window.doUndo=doUndo;window.doRedo=doRedo;
  if(data&&doc.querySelector('#pages')&&doc.querySelector('#screen')){
   if(!rawChange&&!settings.project){
    const old=JSON.parse(data.textContent);
-   const project=typeof old==='string'?{html:old,name:'工作台入门.html',sample:true}:old;
+   const project=typeof old==='string'?{html:old,name:'sample.html',sample:true}:old;
    if(!project?.html)throw Error('这是空白工作台，请打开需要编辑的 HTML 文件。');
    if(project?.html)return loadHtmlInternal(project.html,project.name||name,!!project.sample,{...project,project:true,keepHistory:false})
   }
@@ -218,7 +218,7 @@ window.doUndo=doUndo;window.doRedo=doRedo;
  }
  let selector=settings.selector||'auto',out;
  try{out=detect(doc,selector)}catch(e){out=detect(doc,'body');selector='body';note(e.message+' 已按整页载入。')}
- pageGesture?.cancel();finishText(false);model=doc;filename=String(name||'网页.html');example=isSample;allowPlay=false;
+ pageGesture?.cancel();finishText(false);model=doc;filename=String(name||'untitled.html');example=isSample;allowPlay=false;
  document.body.className='home'===document.body.className?'home':document.body.className;
  document.body.classList.remove('home','nav','zen');zoom=1;compact=!!settings.compact;
  idMap=new WeakMap();counter=0;changed=rawChange?++serial:0;
@@ -349,14 +349,14 @@ function editSource(){
 <body><section class="page"></section></body></html>`
 }
 function goFreshBlank(){
- openHtmlSwitch(freshBlankHtml(),'未命名文档.html',{dirty:true,label:'新建空白页'});
+ openHtmlSwitch(freshBlankHtml(),'untitled.html',{dirty:true,label:'新建空白页'});
 }
 $('blank').onclick=()=>{if(model)openWithConfirm(goFreshBlank);else goFreshBlank()};
 $('paste').onclick=()=>{
  const b=ask('粘贴 HTML 源码','可以粘贴网页全文或一段 HTML。载入后按 Ctrl+Z 可撤销。','开始编辑',()=>{
   if(!area.value.trim())throw Error('请先粘贴内容。');
   const v=area.value;
-  openWithConfirm(()=>openHtmlSwitch(v,'粘贴的网页.html',{dirty:true,label:'粘贴HTML'}));
+  openWithConfirm(()=>openHtmlSwitch(v,'pasted.html',{dirty:true,label:'粘贴HTML'}));
  });
  dialog.classList.add('wide');const area=element('textarea');area.id='sourceCode';area.placeholder='<main>…</main>';area.spellcheck=false;b.append(area);area.focus()
 };

@@ -207,7 +207,7 @@
  let lastHandledPath='',lastHandledTime=0,lastHandledLen=0,lastHandledTail='';
  function presentCandidate(info){
   if(!info||!info.content)return;
-  pendingCandidate={path:info.path||'',name:info.name||'AI修改稿.html',content:info.content};
+  pendingCandidate={path:info.path||'',name:info.name||'ai_response.html',content:info.content};
   if(!roundBaselineHtml&&model)roundBaselineHtml=toHTML(model,true,false);
   showIncomingBanner(info);
   note('📥 收到 AI 修改稿：'+(info.name||'')+'，请点击顶部横幅对比审阅');
@@ -217,7 +217,7 @@
   if(!watching||!info||!info.content)return;
   if(!/<(?:!doctype\s+html|html[\s>]|body[\s>]|section[\s>])/i.test(info.content.trim()))return;
   if(info.path===lastExportedPath)return;
-  if(/_AI任务_|_待修改_第\d+轮/i.test(info.name||''))return;
+  if(/_ai_task_r\d+|_AI任务_|_待修改_第\d+轮/i.test(info.name||''))return;
   const now=Date.now();
   // Only skip exact duplicate OS events for the identical unchanged file content within 2.5s
   if(info.path===lastHandledPath&&now-lastHandledTime<2500&&lastHandledLen===(info.content||'').length&&lastHandledTail===(info.content||'').slice(-80))return;
@@ -261,7 +261,7 @@
   const taskHtml=buildTaskHtmlForAi();
   const baseName=filename.replace(/\.html?$/i,'').replace(/[\\/:*?"<>|]/g,'_');
   roundNum++;
-  const outName=`${baseName}_AI任务_第${roundNum}轮.html`;
+  const outName=`${baseName}_ai_task_r${roundNum}.html`;
   const res=await nativeHost.writeFile(outName,'aiTask',taskHtml,'');
   if(!res||!res.ok){
    if(res&&res.cancelled){note('已取消导出给 AI');roundNum--;return}
@@ -518,7 +518,7 @@
    const cleanHtml='<!doctype html>\n'+cleanDoc.documentElement.outerHTML;
 
    // Save current state into history stack via openHtmlSwitch (it pushes custom cross-file snapshot onto `past` so Ctrl+Z restores previous doc)
-   openHtmlSwitch(cleanHtml,filename.replace(/\.html?$/i,'')+'_第'+roundNum+'轮已改.html',{dirty:false,label:'采纳 AI 修改稿（第'+roundNum+' 轮）'});
+   openHtmlSwitch(cleanHtml,filename.replace(/\.html?$/i,'')+'_ai_r'+roundNum+'.html',{dirty:false,label:'采纳 AI 修改稿（第'+roundNum+' 轮）'});
 
    // Ensure saved baseline reflects pre-AI state vs new state so isDirty is True until user saves!
    verNow=++verSeq;changed=verNow;savedVer=verNow-1;
@@ -581,7 +581,7 @@
    const m=v.match(/```(?:html)?\s*([\s\S]*?)```/i);
    if(m)v=m[1].trim();
    if(!/<[a-z][\s\S]*>/i.test(v))throw Error('请粘贴有效的 HTML 代码');
-   const info={path:'',name:'粘贴的AI修改稿.html',content:v};
+   const info={path:'',name:'ai_pasted.html',content:v};
    openReviewOverlay(info);
   });
   dialog.classList.add('wide');

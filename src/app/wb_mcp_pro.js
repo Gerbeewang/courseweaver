@@ -160,7 +160,7 @@ window.__mcpProExec=async function(tool,args){
   try{if(window.__annoSyncOutput)html=window.__annoSyncOutput(html)}catch(e){return {ok:false,error:'批注嵌入失败：'+e.message}}
   return {
    ok:true, html,
-   filename:filename||'网页.html',
+   filename:filename||'untitled.html',
    filePath:(typeof knownSavePath!=='undefined'?knownSavePath:'')||'',
    rule:rule||'auto',
    here:Math.max(0,roots.indexOf(here)),
@@ -178,7 +178,7 @@ window.__mcpProExec=async function(tool,args){
     here:Number(args.here)||0,
     size:args.size||'auto',
     compact:!!args.compact,
-    filename:args.filename||'网页.html',
+    filename:args.filename||'untitled.html',
     filePath:args.filePath||'',
     savedVer:verNow
    };
@@ -340,7 +340,7 @@ window.__mcpProExec=async function(tool,args){
    // Always push an undoable snapshot so even on an empty workbench user can Ctrl+Z back
    const preSnap=snapshotDoc();
    const prePastLen=past.length, preFuture=future.slice();
-   loadHtmlInternal(html,args.name||filename||'AI搭建课件.html',false,{keepHistory:false,initialDirty:true,_allowDynamicPrompt:false,noAutoRender:false});
+   loadHtmlInternal(html,args.name||filename||'ai_courseware.html',false,{keepHistory:false,initialDirty:true,_allowDynamicPrompt:false,noAutoRender:false});
    const postSnap=snapshotDoc();
    // Merge any inner history into ONE clean custom step for this replaceDocument
    past.length=prePastLen;
@@ -581,16 +581,10 @@ window.__mcpProExec=async function(tool,args){
    const rT=await hostReq('openInNewTabReq',{filePath:String(args.filePath||''),content:args.html||null},20000);
    return (rT&&rT.ok)?{ok:true,tabId:rT.tabId,message:'已在当前窗口新增标签页并打开（原标签保持不变）'}:{ok:false,error:(rT&&rT.error)||'无法新建标签'};
   }
-  // Default: spawn a brand-new independent window. If html string is given (not a filePath), write it to a temp html file
-  // via writeToPathReq then open that path in the new window so html content is never dropped.
-  let targetPath=String(args.filePath||'');
-  if(!targetPath && args.html && String(args.html).trim()){
-   const dir=(typeof currentBaseDir==='function'&&currentBaseDir())?currentBaseDir():'';
-   targetPath=(dir?dir+'/':'')+'mcp_new_window_'+Date.now()+'.html';
-   const wr=await hostReq('writeToPathReq',{path:targetPath,content:String(args.html)},20000);
-   if(!wr||!wr.ok)return {ok:false,error:'保存临时 HTML 失败：'+((wr&&wr.error)||'无法写入')};
-  }
-  const r=await hostReq('openNewWindowReq',{filePath:targetPath},10000);
+  // Default: spawn a brand-new independent window. Pass html directly in-memory (zero temp files written to disk).
+  const targetPath=String(args.filePath||'');
+  const htmlPayload=(args.html&&String(args.html).trim())?String(args.html):'';
+  const r=await hostReq('openNewWindowReq',{filePath:targetPath,html:htmlPayload,title:args.name||''},20000);
   return (r&&r.ok)?{ok:true,message:'已打开新的独立工作台窗口（原窗口保持不变）'}:{ok:false,error:(r&&r.error)||'无法打开新窗口'};
  }
 

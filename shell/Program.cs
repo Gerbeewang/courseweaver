@@ -12,7 +12,7 @@ using System.Windows.Forms;
 using System.Web.Script.Serialization;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
-[assembly: System.Reflection.AssemblyVersion("1.8.5.0")]
+[assembly: System.Reflection.AssemblyVersion("1.8.6.0")]
 
 internal static class CwDataDir
 {
@@ -2282,7 +2282,7 @@ internal sealed class MainForm : Form
         int hereIdx = 0; bool compactVal = false;
         try { if (r != null && r.ContainsKey("here")) hereIdx = Convert.ToInt32(r["here"]); } catch { }
         try { if (r != null && r.ContainsKey("compact")) compactVal = Convert.ToBoolean(r["compact"]); } catch { }
-        string fnTitle = (r != null && r.ContainsKey("filename")) ? Convert.ToString(r["filename"]) : (tab != null ? tab.Title : "网页.html");
+        string fnTitle = (r != null && r.ContainsKey("filename")) ? Convert.ToString(r["filename"]) : (tab != null ? tab.Title : "untitled.html");
 
         string dir = Path.Combine(Path.GetTempPath(), "CW_TabTransfer");
         Directory.CreateDirectory(dir);
@@ -2330,7 +2330,7 @@ internal sealed class MainForm : Form
             var d = _json.Deserialize<Dictionary<string, object>>(txt);
             string html = d != null && d.ContainsKey("html") ? Convert.ToString(d["html"]) : "";
             string filePath = d != null && d.ContainsKey("filePath") ? Convert.ToString(d["filePath"]) : "";
-            string title = d != null && d.ContainsKey("title") ? Convert.ToString(d["title"]) : "网页.html";
+            string title = d != null && d.ContainsKey("title") ? Convert.ToString(d["title"]) : "untitled.html";
             string ruleVal = d != null && d.ContainsKey("rule") ? Convert.ToString(d["rule"]) : "auto";
             string sizeVal = d != null && d.ContainsKey("size") ? Convert.ToString(d["size"]) : "auto";
             int hereIdx = 0; bool compactVal = false;
@@ -2388,7 +2388,7 @@ internal sealed class MainForm : Form
             {
                 { "html", html }, { "rule", ruleVal ?? "auto" }, { "here", hereIdx },
                 { "size", sizeVal ?? "auto" }, { "compact", compactVal },
-                { "filename", title ?? "网页.html" }, { "filePath", filePath ?? "" }
+                { "filename", title ?? "untitled.html" }, { "filePath", filePath ?? "" }
             };
             var impR = await CallTabBridgeAsync(tab, "__cwTransferImport", impArgs, 120000);
             if (impR == null || !(impR.ContainsKey("ok") && impR["ok"] is bool && (bool)impR["ok"]))
@@ -2732,7 +2732,7 @@ internal sealed class MainForm : Form
             else if (type == "saveCleanHtmlReq")
             {
                 string reqId = msg.ContainsKey("reqId") ? Convert.ToString(msg["reqId"]) : "";
-                string suggested = msg.ContainsKey("name") ? Convert.ToString(msg["name"]) : "成品.html";
+                string suggested = msg.ContainsKey("name") ? Convert.ToString(msg["name"]) : "output.html";
                 string content = msg.ContainsKey("content") ? Convert.ToString(msg["content"]) : "";
                 string resJson = NativeSaveCleanHtml(suggested, content);
                 if (!string.IsNullOrEmpty(reqId)) SendReply(reqId, resJson);
@@ -2753,7 +2753,7 @@ internal sealed class MainForm : Form
             else if (type == "saveReq")
             {
                 string reqId = msg.ContainsKey("reqId") ? Convert.ToString(msg["reqId"]) : "";
-                string suggested = msg.ContainsKey("name") ? Convert.ToString(msg["name"]) : "网页.html";
+                string suggested = msg.ContainsKey("name") ? Convert.ToString(msg["name"]) : "untitled.html";
                 string kind = msg.ContainsKey("kind") ? Convert.ToString(msg["kind"]) : "save";
                 string content = msg.ContainsKey("content") ? Convert.ToString(msg["content"]) : "";
                 string knownPath = msg.ContainsKey("knownPath") ? Convert.ToString(msg["knownPath"]) : "";
@@ -2879,6 +2879,8 @@ internal sealed class MainForm : Form
                 string openPath = msg.ContainsKey("filePath") ? Convert.ToString(msg["filePath"]) : "";
                 try
                 {
+                    string htmlNew = msg.ContainsKey("html") ? Convert.ToString(msg["html"]) : "";
+                    string titleNew = msg.ContainsKey("title") ? Convert.ToString(msg["title"]) : "";
                     // Create independent window IN THE SAME PROCESS (like Chrome Ctrl+N):
                     // -> instant window creation (shares Chromium env), zero-reload tab moves between windows, full OLE drag support!
                     var nf = new MainForm(_webDir, (!string.IsNullOrEmpty(openPath) && File.Exists(openPath)) ? Path.GetFullPath(openPath) : null);
@@ -2893,7 +2895,17 @@ internal sealed class MainForm : Form
                     if (ny < wa.Top) ny = wa.Top + 16;
                     nf.StartPosition = FormStartPosition.Manual;
                     nf.Location = new Point(nx, ny);
+                    if (!string.IsNullOrWhiteSpace(htmlNew))
+                        nf._suppressInitialBlankTab = true;
                     nf.Show();
+                    if (!string.IsNullOrWhiteSpace(htmlNew))
+                    {
+                        string nm = string.IsNullOrEmpty(titleNew) ? "untitled.html" : titleNew;
+                        nf.BeginInvoke(new Action(delegate
+                        {
+                            var _t = nf.AdoptHtmlSeamlessAsync(htmlNew, nm, "", "auto", 0, "auto", false);
+                        }));
+                    }
                     nf.Activate();
                     SendReply(reqId, "{\"ok\":true,\"sameProcess\":true}");
                 }
@@ -3346,7 +3358,7 @@ internal sealed class MainForm : Form
             if (string.IsNullOrEmpty(suggested))
                 suggested = SuggestFileNameFromDownload(ev.DownloadOperation, ev.ResultFilePath);
             if (string.IsNullOrEmpty(suggested))
-                suggested = kind == "project" ? "未命名_课件.html" : "网页_已编辑.html";
+                suggested = kind == "project" ? "untitled_courseware.html" : "edited.html";
 
             string ext = Path.GetExtension(suggested);
             if (string.IsNullOrEmpty(ext)) ext = ".html";
@@ -3640,7 +3652,7 @@ internal sealed class MainForm : Form
     {
         try
         {
-            if (string.IsNullOrEmpty(suggestedName)) suggestedName = "纯净成品.html";
+            if (string.IsNullOrEmpty(suggestedName)) suggestedName = "clean_export.html";
             string cleanName = Path.GetFileName(suggestedName);
             if (!cleanName.EndsWith(".html", StringComparison.OrdinalIgnoreCase) && !cleanName.EndsWith(".htm", StringComparison.OrdinalIgnoreCase))
                 cleanName += ".html";
@@ -4448,7 +4460,7 @@ internal sealed class MainForm : Form
                     {
                         nt.Title = title;
                         for (int w = 0; w < 30 && !nt.BridgeReady; w++) await System.Threading.Tasks.Task.Delay(200);
-                        string setJs = "try{knownSavePath=" + _json.Serialize(fpath ?? "") + ";filename=" + _json.Serialize(title ?? "网页.html") + ";$('filename').textContent=filename;update()}catch(e){}";
+                        string setJs = "try{knownSavePath=" + _json.Serialize(fpath ?? "") + ";filename=" + _json.Serialize(title ?? "untitled.html") + ";$('filename').textContent=filename;update()}catch(e){}";
                         await nt.WebView.CoreWebView2.ExecuteScriptAsync(setJs);
                     }
                     // Ask source tab to close itself silently now that it moved (dispatch postMessage to its tab by bridge)
@@ -4509,7 +4521,7 @@ internal sealed class MainForm : Form
     {
         try
         {
-            if (string.IsNullOrEmpty(suggestedName)) suggestedName = "未命名.html";
+            if (string.IsNullOrEmpty(suggestedName)) suggestedName = "untitled.html";
             string cleanName = Path.GetFileName(suggestedName);
             bool isMd = kind == "markdown" || cleanName.EndsWith(".md", StringComparison.OrdinalIgnoreCase) || cleanName.EndsWith(".txt", StringComparison.OrdinalIgnoreCase);
             string ext = Path.GetExtension(cleanName).ToLowerInvariant();
@@ -4707,8 +4719,8 @@ internal sealed class MainForm : Form
         try
         {
             string name = Path.GetFileName(fullPath);
-            // Ignore temporary files / partial writes / our own exports prefixed with _AI任务_
-            if (name.StartsWith("_AI任务_", StringComparison.OrdinalIgnoreCase)) return;
+            // Ignore temporary files / partial writes / our own AI task exports
+            if (name.StartsWith("_AI任务_", StringComparison.OrdinalIgnoreCase) || name.IndexOf("_ai_task_r", StringComparison.OrdinalIgnoreCase) >= 0) return;
             if (name.StartsWith("~$", StringComparison.OrdinalIgnoreCase)) return;
             if (name.IndexOf(".tmp", StringComparison.OrdinalIgnoreCase) >= 0) return;
 

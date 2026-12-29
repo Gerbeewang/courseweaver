@@ -164,7 +164,7 @@
 
    // Info
    const info=document.createElement('div');info.className='recInfo';
-   info.appendChild(element('div',item.name||'未命名.html','recName'));
+   info.appendChild(element('div',item.name||'untitled.html','recName'));
    const dirEl=element('div',dirnameShort(item.path),'recDir');dirEl.title=item.path||'';
    info.appendChild(dirEl);
    const timeRow=document.createElement('div');timeRow.className='recTime';

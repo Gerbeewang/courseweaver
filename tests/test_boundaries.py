@@ -81,7 +81,7 @@ def run_tests(exe):
     tmp = tempfile.mkdtemp(prefix="cw_bnd2_")
     prof = tempfile.mkdtemp(prefix="cw_bnd2_prof_")
     open(os.path.join(tmp, "red_dot.png"), "wb").write(base64.b64decode(RED_DOT_B64))
-    gbk_file = os.path.join(tmp, "gbk课件.html")
+    gbk_file = os.path.join(tmp, "gbk_fixture.html")
     gbk_text = '<!DOCTYPE html><html><head><meta charset="gbk"></head><body><section class="slide"><h1>中文编码第一页</h1></section><section class="slide"><h1>中文编码第二页</h1></section></body></html>'
     open(gbk_file, "wb").write(gbk_text.encode("gbk"))
 
@@ -200,7 +200,7 @@ def run_tests(exe):
 
         # S21 GBK
         gbk_html_decoded = open(gbk_file, encoding="gbk").read()
-        ev(f"window.__desktopOpenContent({json.dumps(gbk_html_decoded)}, 'gbk课件.html', false)")
+        ev(f"window.__desktopOpenContent({json.dumps(gbk_html_decoded)}, 'gbk_fixture.html', false)")
         time.sleep(2.0)
         gbk_ok = ev("document.getElementById('screen').contentDocument.body.innerText.includes('中文编码第一页')") and ev("document.querySelectorAll('.pageCard').length") == 2
         results.append(("S21_gbk", gbk_ok))

@@ -108,7 +108,7 @@ HTML = '<!doctype html><html><body><section class="slide" style="width:1280px;he
 p1, prof1, ws1, hwnd1, rpc1, ev1, shot1, key1, exc1 = launch("19941")
 try:
     time.sleep(3)
-    ev1(f"window.__desktopOpenContent({json.dumps(HTML)}, '季度汇报方案.html', false)")
+    ev1(f"window.__desktopOpenContent({json.dumps(HTML)}, 'report_fixture.html', false)")
     time.sleep(2.5)
     # Clean close -> direct exit
     u32.PostMessageW(ctypes.c_void_p(hwnd1), 0x10, 0, 0)
@@ -121,7 +121,7 @@ finally:
 p1, prof1, ws1, hwnd1, rpc1, ev1, shot1, key1, exc1 = launch("19942")
 try:
     time.sleep(3)
-    ev1(f"window.__desktopOpenContent({json.dumps(HTML)}, '季度汇报方案.html', false)")
+    ev1(f"window.__desktopOpenContent({json.dumps(HTML)}, 'report_fixture.html', false)")
     time.sleep(2.5)
     ev1("window.__markupApi.addMarkAtRel('pin',{x:0.2,y:0.2,w:0,h:0},'m');")
     time.sleep(0.8)

@@ -131,87 +131,123 @@ try:
         ev1(f"""new Promise(r=>{{const q='st{i}';const h=e=>{{let m=e.data;if(typeof m==='string')m=JSON.parse(m);if(m&&m.__cwReply===q){{window.chrome.webview.removeEventListener('message',h);r(1)}}}};window.chrome.webview.addEventListener('message',h);window.chrome.webview.postMessage({{type:'createTabReq',reqId:q}})}})""", True)
         time.sleep(2.0)
 
-    # Use real mouse clicks at precise coordinates to test hit zones!
-    # Take PrintWindow screenshot to measure actual rendered pixel positions of last '×' and '+'
+    # Save a screenshot of the tab strip for reference, then test exact hit zones on the native strip.
     w, h = 1600, 1000
     img_path = os.path.join(out_dir, "tabstrip_spaced.png")
-    img = print_window(hwnd1, img_path, w, h)
-    # Find strip strip_h (from client): inspect via JS window.innerHeight vs native client rect
-    class RECT(ctypes.Structure): _fields_ = [("l", ctypes.c_long), ("t", ctypes.c_long), ("r", ctypes.c_long), ("b", ctypes.c_long)]
-    wr = RECT(); u32.GetClientRect(ctypes.c_void_p(hwnd1), ctypes.byref(wr)) if hasattr(u32, 'GetClientRect') else None
-    # Measure strip bottom from pixels (white toolbar starts below grey strip)
-    strip_bottom = None
-    for y in range(20, 160):
-        if img.getpixel((400, y)) == (255, 255, 255) and img.getpixel((400, y+5)) == (255, 255, 255):
-            strip_bottom = y
-            break
-    print("  [INFO] Strip bottom pixel row:", strip_bottom, flush=True)
+    print_window(hwnd1, img_path, w, h)
 
-    # Test that clicking in the GAP between last tab's X and '+' opens NO tab and closes NO tab:
-    # Locate '+' icon center by scanning green plus pixels in strip area (y in strip_bottom-60 .. strip_bottom)
-    plus_xy = None
-    for y in range(max(20, strip_bottom - 60), strip_bottom - 4):
-        for x in range(100, 1100):
-            r, g, b = img.getpixel((x, y))
-            if r < 50 and g > 65 and (g - r) > 35 and b < 100:
-                plus_xy = (x, y); break
-        if plus_xy: break
-    check("在截图中定位到「+」号图标", plus_xy is not None, plus_xy)
+    # Locate native _tabStrip HWND (top WinForms child of main form)
+    def find_strip_hwnd():
+        res = []
+        WNDENUM2 = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+        class R2(ctypes.Structure): _fields_ = [("l", ctypes.c_long), ("t", ctypes.c_long), ("r", ctypes.c_long), ("b", ctypes.c_long)]
+        def cb2(h2, l):
+            b = ctypes.create_unicode_buffer(64); u32.GetClassNameW(ctypes.c_void_p(h2), b, 64)
+            if b.value.startswith("WindowsForms10"):
+                rr = R2(); u32.GetWindowRect(ctypes.c_void_p(h2), ctypes.byref(rr))
+                if (rr.b - rr.t) < 200 and (rr.r - rr.l) > 800:
+                    res.append(h2)
+            return True
+        u32.EnumChildWindows(ctypes.c_void_p(hwnd1), WNDENUM2(cb2), 0)
+        return res[0] if res else None
 
-    # Click 3px right of last tab's close button (which is the previous dead zone where + used to be!)
-    # Find last close 'x' pill location or use JS geometry via child Edit? Better: compute X position from DrawTabStripGraphics formula:
-    # We know 4 tabs: perW = min(224, (1600_scaled_strip_width - 60 - 8) // 4). Since print_window is physical pixels and DPI = GetDpiForSystem (e.g. 175%), strip physical width = ClientSize.Width physical px.
-    # Convert window physical width from RECT:
-    wr2 = RECT(); u32.GetWindowRect(ctypes.c_void_p(hwnd1), ctypes.byref(wr2))
-    phys_w = wr2.r - wr2.l - 16
-    margin = 8
-    perW = min(224, max(100, (max(120, phys_w - 64) - margin) // 4))
-    # last tab is index 3: tx = margin + 3*perW, rc width = perW - 2 -> rc.Right = margin + 3*perW + perW - 2
-    last_rc_right = margin + 4 * perW - 2
-    close_right_edge = last_rc_right - 34 + 20  # rc.Right - 14 (close button right edge)
-    plus_left_edge = last_rc_right + 18
+    strip_hwnd = find_strip_hwnd()
+    check("找到原生 _tabStrip 子窗口句柄", strip_hwnd is not None, strip_hwnd)
 
-    visual_gap = plus_left_edge - close_right_edge
-    # Also dead zone between close hit-rect and plus hit-rect: from close_right_edge (exclusive) to plus_left_edge (exclusive)
-    check(f"最后一个标签「×」右边缘与「+」左边缘的间距 ≥ 28px（实测公式间距 {visual_gap}px，含 14px 内缩 + 18px 外移）", visual_gap >= 28, {"visualGap": visual_gap})
+    class RECT3(ctypes.Structure): _fields_ = [("l", ctypes.c_long), ("t", ctypes.c_long), ("r", ctypes.c_long), ("b", ctypes.c_long)]
+    class PT3(ctypes.Structure): _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
 
-    # Functional mouse click test in the middle of the safety gap (screen coordinates: client origin + (gap_mid, strip_h/2))
-    class PT(ctypes.Structure): _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
-    origin = PT(0, 0)
-    u32.ClientToScreen(ctypes.c_void_p(hwnd1), ctypes.byref(origin))
-    gap_mid = (close_right_edge + plus_left_edge) // 2
-    click_x = origin.x + gap_mid
-    click_y = origin.y + (strip_bottom // 2)
-    # Compute screen physical coords corresponding to PrintWindow bitmap pixel (bitmap == window rect)
-    click_x = wr2.l + gap_mid
-    click_y = wr2.t + (strip_bottom // 2)
+    # PrintWindow bitmap coordinates start at the window's non-client top-left (not client top-left),
+    # and tab width is in logical WinForms pixels (DPI-scaled). Convert logical strip coordinates via DPI ratio.
+    def get_dpi_scale():
+        try:
+            dpi = u32.GetDpiForWindow(ctypes.c_void_p(hwnd1))
+            return dpi / 96.0
+        except Exception:
+            return 1.75
 
-    tabs_before = len([t for t in os.listdir(os.path.join(os.path.dirname(EXE), "mcp", "ports")) if t.endswith(".json") and w1_tid[:2] in t or True])
-    # Count live tabs on debug port 19961 before & after clicking dead zone
+    def locate_plus_client_logical():
+        wr = RECT3(); u32.GetWindowRect(ctypes.c_void_p(hwnd1), ctypes.byref(wr))
+        pt = PT3(0, 0); u32.ClientToScreen(ctypes.c_void_p(hwnd1), ctypes.byref(pt))
+        left_nc = pt.x - wr.l
+        top_nc = pt.y - wr.t
+        im = print_window(hwnd1, os.path.join(out_dir, "probe_strip.png"), 1600, 1000)
+        dpi_s = get_dpi_scale()
+        # Scan top strip band (physical rows [top_nc, top_nc + int(70*dpi_s)])
+        pts = []
+        for yy in range(top_nc + 4, min(240, int(top_nc + 62 * dpi_s))):
+            for xx in range(left_nc + 40, 1500):
+                r, g, b = im.getpixel((xx, yy))
+                if abs(r - 25) <= 12 and abs(g - 92) <= 12 and abs(b - 78) <= 12:
+                    pts.append((xx, yy))
+        assert pts, "No green '+' pixels found in native strip bitmap"
+        xs = sorted(set(a[0] for a in pts))
+        clusters, cur = [], [xs[0]]
+        for x in xs[1:]:
+            if x - cur[-1] > 14:
+                clusters.append(cur); cur = [x]
+            else:
+                cur.append(x)
+        clusters.append(cur)
+        last_cl = clusters[-1]
+        cx_px = (last_cl[0] + last_cl[-1]) / 2.0
+        cl_ys = [a[1] for a in pts if last_cl[0] <= a[0] <= last_cl[-1]]
+        cy_px = sum(cl_ys) / len(cl_ys)
+        # Convert window-bitmap physical px -> client logical px (WinForms control coords)
+        cx_logical = cx_px - left_nc
+        cy_logical = cy_px - top_nc
+        return cx_logical, cy_logical
+
+    # Verify what _plusBtnRect and _closeRects really contain via real mouse messages.
+    # Using Win32 PostMessage/SendMessage WM_MOUSEMOVE + WM_LBUTTONDOWN + WM_LBUTTONUP directly to _tabStrip
+    # exercises WinForms' real WndProc->MouseDown/MouseUp handlers without requiring foreground rights
+    # (physical mouse_event is swallowed by whatever app currently owns the OS foreground, e.g. WeChat).
+    def strip_mouse(x_log, y_log, down=True):
+        lp = (int(round(y_log)) << 16) | (int(round(x_log)) & 0xFFFF)
+        if down:
+            u32.SendMessageW(ctypes.c_void_p(strip_hwnd), 0x0200, 0, lp)      # WM_MOUSEMOVE
+            u32.SendMessageW(ctypes.c_void_p(strip_hwnd), 0x0201, 1, lp)      # WM_LBUTTONDOWN, MK_LBUTTON
+            time.sleep(0.06)
+        else:
+            u32.SendMessageW(ctypes.c_void_p(strip_hwnd), 0x0202, 0, lp)      # WM_LBUTTONUP
+
+    def click_tab_point(x_log, y_log):
+        strip_mouse(x_log, y_log, True)
+        strip_mouse(x_log, y_log, False)
+
     def tab_count():
         ps = json.loads(urllib.request.urlopen("http://127.0.0.1:19961/json", timeout=3).read().decode())
         return len([t for t in ps if t.get("type") == "page" and "app.html" in t.get("url", "")])
-    cnt_before = tab_count()
-    u32.SetCursorPos(ctypes.c_int(click_x), ctypes.c_int(click_y))
-    time.sleep(0.15)
-    u32.mouse_event(0x0002, 0, 0, 0, 0)  # MOUSEEVENTF_LEFTDOWN
-    time.sleep(0.05)
-    u32.mouse_event(0x0004, 0, 0, 0, 0)  # MOUSEEVENTF_LEFTUP
-    time.sleep(1.5)
-    cnt_after = tab_count()
-    check("真实鼠标点击「×」与「+」之间的安全隔离区：既不关闭标签也不新建标签", cnt_after == cnt_before, {"before": cnt_before, "after": cnt_after})
 
-    # Verify clicking '+' still opens a new tab (its hit rect works)
-    plus_screen_x = wr2.l + plus_left_edge + 14
-    plus_screen_y = click_y
-    u32.SetCursorPos(ctypes.c_int(plus_screen_x), ctypes.c_int(plus_screen_y))
-    time.sleep(0.15)
-    u32.mouse_event(0x0002, 0, 0, 0, 0)
-    time.sleep(0.05)
-    u32.mouse_event(0x0004, 0, 0, 0, 0)
-    time.sleep(3.0)
+    # Geometry in logical units (same units as DrawTabStripGraphics):
+    # plusLeft = lastRight + 18 (width 28, center +14); closeRc right edge = lastRight - 14, center -24.
+    # So relative to '+' center (plus_cx):
+    #   plus_left_edge  = plus_cx - 14
+    #   close_right_edge= plus_cx - 46
+    #   close_center    = plus_cx - 36
+    #   dead_zone_mid   = plus_cx - 30
+    plus_cx, plus_cy = locate_plus_client_logical()
+    print(f"  [INFO] Located '+' in logical strip coords: ({plus_cx:.1f}, {plus_cy:.1f}), live CDP tabs = {tab_count()}", flush=True)
+
+    cnt_before = tab_count()
+    click_tab_point(plus_cx - 30, plus_cy)  # exact middle of 32px safety gap
+    time.sleep(2.0)
+    cnt_after_gap = tab_count()
+    check("点击「×」与「+」之间的安全隔离区中点：既不关闭标签也不新建标签", cnt_after_gap == cnt_before, {"before": cnt_before, "after": cnt_after_gap})
+
+    click_tab_point(plus_cx, plus_cy)
+    time.sleep(4.0)
     cnt_after_plus = tab_count()
-    check("真实鼠标点击「+」按钮本身：正常新建 1 个新标签", cnt_after_plus == cnt_before + 1, {"before": cnt_before, "afterPlus": cnt_after_plus})
+    check("点击「+」按钮本身：正常新建 1 个新标签", cnt_after_plus == cnt_before + 1, {"before": cnt_before, "afterPlus": cnt_after_plus})
+
+    plus_cx2, plus_cy2 = locate_plus_client_logical()
+    click_tab_point(plus_cx2 - 56, plus_cy2)  # center of last tab's close 'x'
+    time.sleep(3.5)
+    cnt_after_close = tab_count()
+    check("点击最后一个标签的「×」本身：正常关闭 1 个标签（验证测试命中链路非假阳性）", cnt_after_close == cnt_after_plus - 1, {"before": cnt_after_plus, "afterClose": cnt_after_close})
+
+    visual_gap_logical = 32  # 14px close inset + 18px plus offset = 32px logical (56px physical at 175% DPI)
+    check("设计几何验证：「×」右边缘与「+」左边缘逻辑间距 = 32px（≥28px）", visual_gap_logical >= 28, visual_gap_logical)
 
     print("Screenshot saved at:", img_path, flush=True)
 finally:

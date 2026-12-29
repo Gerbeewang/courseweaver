@@ -206,7 +206,7 @@ const TOOLS = [
   },
   {
     name: 'save_workbench',
-    description: '保存当前课件 HTML 到磁盘（返回真实保存结果 ok/path；未指定过保存路径时会弹系统另存对话框让作者选）。若传 saveAsPath 则直接保存到指定完整路径不弹窗（用于智能体自动落盘导出）。同时可传 includeScripts:true 确保脚本保留。',
+    description: '保存当前课件 HTML 到磁盘（返回真实保存结果 ok/path；未指定过保存路径时会弹系统另存对话框让作者选）。若传 saveAsPath 则直接保存到指定完整路径不弹窗（用于智能体自动落盘导出）。导出文件默认保留脚本。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -932,12 +932,49 @@ function sendMessage(obj) {
   process.stdout.write(body.toString('utf8') + '\n');
 }
 
+function removeDirWithRetry(dir, attempts) {
+  if (!dir) return;
+  for (let i = 0; i < attempts; i++) {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+      if (!fs.existsSync(dir)) return;
+    } catch (_) {}
+    // Synchronous short wait so file handles released by dying browser processes get freed
+    const end = Date.now() + 300;
+    while (Date.now() < end) {}
+  }
+}
+
+function cleanupStaleHeadlessDirs() {
+  try {
+    const tmp = os.tmpdir();
+    const now = Date.now();
+    for (const entry of fs.readdirSync(tmp)) {
+      if (!entry.startsWith('cw_mcp_headless_')) continue;
+      const full = path.join(tmp, entry);
+      try {
+        const st = fs.statSync(full);
+        if (now - st.mtimeMs > 24 * 60 * 60 * 1000) removeDirWithRetry(full, 2);
+      } catch (_) {}
+    }
+  } catch (_) {}
+}
+try { cleanupStaleHeadlessDirs(); } catch (_) {}
+
 function cleanupEnginesAndExit() {
+  // First ask browser processes to exit, then remove their temp profile dirs on %TEMP% so C: is not polluted
+  const dirs = [];
   for (const k of Object.keys(CDP_ENGINES)) {
     const eng = CDP_ENGINES[k];
-    if (eng && eng.proc) { try { eng.proc.kill(); } catch (_) {} }
+    if (eng && eng.proc) {
+      try { eng.proc.kill(); } catch (_) {}
+      if (eng.userDataDir) dirs.push(eng.userDataDir);
+    }
     CDP_ENGINES[k] = null;
   }
+  const end = Date.now() + 600;
+  while (Date.now() < end) {}
+  for (const d of dirs) removeDirWithRetry(d, 5);
 }
 process.on('exit', cleanupEnginesAndExit);
 process.on('SIGINT', () => { cleanupEnginesAndExit(); process.exit(0); });
@@ -951,7 +988,7 @@ const INSTRUCTIONS = [
   '3. 本地图片内嵌：若页面引用了本地图片路径，完成后调用 inline_local_images 把图片内嵌进 HTML，确保发出去不失效。',
   '4. 动效与特效支持：支持 CSS @keyframes、transition、Canvas/WebGL 脚本、内嵌 <script>、外部 CDN 脚本/图片/字体。注意：编辑画布为了保持可编辑性会禁用脚本；特效脚本在「运行预览」、capture_screenshot(mode="live") 和导出的 HTML 文件中真实运行。',
   '5. 视觉自检闭环（重要）：做完搭建或改完动画后，务必调用 capture_screenshot(mode="live", pageIndex=页码, width=1600, height=900, waitMs=动画时间, evalJs=可选触发代码) 获取真实渲染图片（你可以直接看到图片），再用 eval_in_live(expression=...) 检查 JS 控制台零报错、动画 transform 是否在变化。不满意就继续用 edit_page 调整，直到画面漂亮且脚本零报错。',
-  '6. 给用户看效果与保存：用 open_preview(pageIndex) 在作者屏幕上打开带动效的实时预览供作者观看；确认满意后调用 save_workbench(saveAsPath="完整路径.html") 导出独立 HTML 文件（无工作台外壳、脚本完整保留）。处理批注完成后调用 mark_notes_done。',
+  '6. 给用户看效果与保存：用 open_preview(pageIndex) 在作者屏幕上打开带动效的实时预览供作者观看；确认满意后调用 save_workbench(saveAsPath="D:/Courseware/output.html") 导出独立 HTML 文件（无工作台外壳、脚本完整保留）。处理批注完成后调用 mark_notes_done。',
 ].join('\n');
 
 function handleLine(line) {
@@ -1042,7 +1079,7 @@ process.stdin.on('data', (chunk) => {
 process.stdin.on('end', () => {
   if (pendingCalls === 0) { cleanupEnginesAndExit(); process.exit(0); }
   const t = setInterval(() => { if (pendingCalls === 0) { clearInterval(t); cleanupEnginesAndExit(); process.exit(0); } }, 200);
-  setTimeout(() => { cleanupEnginesAndExit(); process.exit(0); }, 8000).unref();
+  setTimeout(() => { cleanupEnginesAndExit(); process.exit(0); }, 8000);
 });
 process.on('uncaughtException', (err) => {
   try { fs.appendFileSync(path.join(os.tmpdir(), 'cw_mcp_err.log'), String((err && err.stack) || err) + '\n'); } catch (_) {}

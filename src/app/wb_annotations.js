@@ -491,7 +491,7 @@
   });
   const bSave=button('保存配置文件',()=>{
    const txt=window.__mcpGuideCurrentCfg||codeBox.textContent;
-   nativeHost.writeFile('课件工作台MCP配置.json','export',txt,'').then(r=>{if(r&&r.ok)note('已保存配置文件')});
+   nativeHost.writeFile('courseware-mcp-config.json','export',txt,'').then(r=>{if(r&&r.ok)note('已保存配置文件')});
   });
   $('actions').replaceChildren(bSave,bCopy,doneBtn);
   if(!dialog.open)dialog.showModal();
@@ -713,7 +713,7 @@
  }
  async function downloadNotesMd(){
   const md=buildLlmMarkdown(true);
-  const fname=filename.replace(/\.html?$/i,'')+'_批注单.md';
+  const fname=filename.replace(/\.html?$/i,'')+'_notes.md';
   const res=await nativeHost.writeFile(fname,'markdown',md,'');
   if(res&&res.ok)note('已下载批注单：'+res.name);
   else if(res&&res.cancelled)note('已取消下载批注单');

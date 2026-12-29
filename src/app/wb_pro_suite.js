@@ -219,7 +219,7 @@
   let raw=toHTML(model,true,false);
   const cleanHtml=stripAllWorkbenchAnnotations(raw);
   const base=(filename||'课件').replace(/\.html?$/i,'').replace(/[\\/:*?"<>|]/g,'_');
-  const r=await hostReq('saveCleanHtmlReq',{name:base+'_纯净成品.html',content:cleanHtml},180000);
+  const r=await hostReq('saveCleanHtmlReq',{name:base+'_clean.html',content:cleanHtml},180000);
   if(r&&r.ok){note('已导出纯净成品（不含任何批注）到：'+(r.name||r.path))}
   else if(r&&r.cancelled){note('已取消导出纯净成品')}
   else{note('导出失败：'+((r&&r.error)||'未知原因'))}
@@ -523,7 +523,7 @@
 
   const dir=destDir||(knownSavePath?dirnameOf(knownSavePath):'');
   if(!dir)return {count:0,dir:''};
-  const shotDir=dir+'\\'+baseName+'_批注截图包';
+  const shotDir=dir+'\\'+baseName+'_shots';
   const readmeLines=['『'+baseName+'』AI 圈选批注配图说明','====================================',''];
 
   const savedHere=here,savedSize=document.getElementById('size')?document.getElementById('size').value:'auto',savedZoom=zoom,savedScroll={x:document.getElementById('space').scrollLeft,y:document.getElementById('space').scrollTop};
@@ -588,11 +588,11 @@
      pageNotesLines.push('['+seqNo+'] '+(kindLabelMap[m.kind]||'圈选')+'：'+(label||'(未填写文字说明，请按红框位置理解意图)'));
     });
 
-    const outPath=shotDir+'\\第'+String(pageIndex+1).padStart(2,'0')+'页_批注配图.png';
+    const outPath=shotDir+'\\page_'+String(pageIndex+1).padStart(2,'0')+'.png';
     const res=await hostReq('captureEvidenceShotReq',{outPath,boxes,cropX,cropY,cropW,cropH},20000);
     if(res&&res.ok){
      shotCount++;
-     readmeLines.push('第 '+(pageIndex+1)+' 页  ->  文件：第'+String(pageIndex+1).padStart(2,'0')+'页_批注配图.png');
+     readmeLines.push('第 '+(pageIndex+1)+' 页  ->  文件：page_'+String(pageIndex+1).padStart(2,'0')+'.png');
      pageNotesLines.forEach(l=>readmeLines.push('   '+l));
      readmeLines.push('');
     }
@@ -612,7 +612,7 @@
    readmeLines.splice(3,0,'使用提示：把本文件夹里的 PNG 图片和刚导出的 HTML 批注版一起发给 AI（ChatGPT / Claude 等），然后说「开始」。AI 看到红框编号就能精准知道你指的是哪块区域。','说明：每张截图红框上的数字编号与下方 [编号] 一一对应。');
    const rTxt=readmeLines.join('\n');
    const b64=btoa(unescape(encodeURIComponent(rTxt)));
-   await hostReq('writeBinaryFileReq',{path:shotDir+'\\配图编号说明.txt',b64},15000);
+   await hostReq('writeBinaryFileReq',{path:shotDir+'\\README.txt',b64},15000);
    return {count:shotCount,dir:shotDir};
   }
   return {count:0,dir:''};

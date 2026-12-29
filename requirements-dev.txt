@@ -1,3 +1,4 @@
 # Only needed to run the Python E2E test scripts under tests/.
 # Building the EXE (python shell/build.py) and its smoke gate use ONLY Python stdlib.
 websocket-client>=1.6.0
+Pillow>=9.0.0
