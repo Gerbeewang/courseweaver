@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Build 课件工作台.exe on Windows (stdlib-only Python, no Visual Studio, no npm install).
+"""Build courseweaver.exe on Windows (stdlib-only Python, no Visual Studio, no npm install).
 
 Usage:
     python shell/build.py              # build + syntax gates + runtime smoke test
@@ -25,7 +25,7 @@ APP_DIR = os.path.join(ROOT, "src", "app")
 SDK_DIR = os.path.join(ROOT, "tools", "sdk")
 BUILD_DIR = os.path.join(ROOT, "build")
 OUT_DIR = os.path.join(ROOT, "release")
-OUT_EXE = os.path.join(OUT_DIR, "课件工作台.exe")
+OUT_EXE = os.path.join(OUT_DIR, "courseweaver.exe")
 MCP_SRC = os.path.join(ROOT, "mcp", "courseware_workbench_mcp.js")
 
 CSC_CANDIDATES = [

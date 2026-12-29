@@ -4,7 +4,7 @@
 
 ## 1. 整体形态
 
-它是一个 Windows 单文件 EXE（`课件工作台.exe`），外壳是 **C# WinForms + Microsoft Edge WebView2**，界面和编辑器逻辑全部是 **HTML + 原生 JS**。
+它是一个 Windows 单文件 EXE（`courseweaver.exe`），外壳是 **C# WinForms + Microsoft Edge WebView2**，界面和编辑器逻辑全部是 **HTML + 原生 JS**。
 
 - **没有 npm、没有 webpack/vite、没有前端框架**：前端代码是普通 `<script>`，构建时用 Python 拼成一个大文件，内嵌进 EXE 的资源里。
 - **C# 编译器用系统自带的 .NET Framework 4.0 `csc.exe`**：只支持 C# 5 语法（详见 CONTRIBUTING.md）。

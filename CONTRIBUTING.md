@@ -24,7 +24,7 @@ python shell/build.py
 python shell/build.py --no-smoke
 ```
 
-产物在 `release/课件工作台.exe`。`build/` 放中间文件（`app.html`、`app.ico`、`version.res`），这些目录都在 `.gitignore` 里，不要手动改 `build/app.html`——每次构建它都会被重新生成，改前端要改 `src/` 里的源文件再重新构建（平时迭代加 `--no-smoke` 会快很多）。
+产物在 `release/courseweaver.exe`。`build/` 放中间文件（`app.html`、`app.ico`、`version.res`），这些目录都在 `.gitignore` 里，不要手动改 `build/app.html`——每次构建它都会被重新生成，改前端要改 `src/` 里的源文件再重新构建（平时迭代加 `--no-smoke` 会快很多）。
 
 **目录约定**：`shell/` 放软件本身的 C# 源码和构建脚本；`tools/` 放外围开发工具（如 `setup_sdk.py` 下载 SDK 到 `tools/sdk/`，下载缓存 `.nupkg` 放在 `tools/.nuget_cache/`，这两个目录都不入库）。
 
@@ -36,12 +36,12 @@ python shell/build.py --no-smoke
 # PowerShell：
 $env:CW_ALLOW_MULTI_INSTANCE="1"
 $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="--remote-debugging-port=9222"
-.\release\课件工作台.exe
+.\release\courseweaver.exe
 ```
 
 ```bash
 # Git Bash：
-CW_ALLOW_MULTI_INSTANCE=1 WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="--remote-debugging-port=9222" ./release/课件工作台.exe
+CW_ALLOW_MULTI_INSTANCE=1 WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="--remote-debugging-port=9222" ./release/courseweaver.exe
 ```
 
 为什么要加 `CW_ALLOW_MULTI_INSTANCE=1`：软件默认会把新启动的 EXE 合并进已有窗口的标签里。加上这个变量，你的调试窗口才会作为独立进程启动，不会串进你日常使用的窗口。

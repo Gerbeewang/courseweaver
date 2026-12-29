@@ -12,7 +12,7 @@ using System.Windows.Forms;
 using System.Web.Script.Serialization;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
-[assembly: System.Reflection.AssemblyVersion("1.8.4.0")]
+[assembly: System.Reflection.AssemblyVersion("1.8.5.0")]
 
 internal static class CwDataDir
 {
@@ -268,7 +268,7 @@ internal static class Program
             {
                 var p = Process.GetProcessById((int)pid);
                 string pn = p.ProcessName ?? "";
-                if (pn.Contains("课件工作台") || pn.StartsWith("CoursewareWorkbench") || pn.Equals("Courseware", StringComparison.OrdinalIgnoreCase))
+                if (pn.Contains("课件工作台") || pn.StartsWith("courseweaver", StringComparison.OrdinalIgnoreCase) || pn.StartsWith("CoursewareWorkbench") || pn.Equals("Courseware", StringComparison.OrdinalIgnoreCase))
                 {
                     // Exclude test-isolated workbench windows explicitly marked via SetProp("CW_TEST_ISOLATED")
                     if (Environment.GetEnvironmentVariable("CW_ALLOW_MULTI_INSTANCE") != "1")
@@ -1376,7 +1376,7 @@ internal sealed class MainForm : Form
         {
             int idx = _tabs.IndexOf(t);
             int tx = margin + idx * perW;
-            if (tx + perW > _tabStrip.Width - 46) continue;
+            if (tx + perW > _tabStrip.Width - 78) continue;
             bool active = ReferenceEquals(t, _activeTab);
             bool hover = ReferenceEquals(t, _hoverTab);
             Rectangle rc = new Rectangle(tx, active ? y - 2 : y, perW - 2, active ? h + 2 : h - 2);
@@ -1401,11 +1401,11 @@ internal sealed class MainForm : Form
             }
 
             string txtTitle = GetTabDisplayTitle(t);
-            Rectangle textRc = new Rectangle(icoRc.Right + 7, rc.Top + 2, Math.Max(16, rc.Width - 54), h - 2);
+            Rectangle textRc = new Rectangle(icoRc.Right + 7, rc.Top + 2, Math.Max(16, rc.Width - 64), h - 2);
             TextRenderer.DrawText(g, txtTitle, active ? fTitleActive : fTitle, textRc, active ? Color.FromArgb(12, 48, 40) : Color.FromArgb(62, 88, 78),
                 TextFormatFlags.EndEllipsis | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
 
-            Rectangle closeRc = new Rectangle(rc.Right - 26, rc.Top + (h - 20) / 2 + (active ? 1 : 0), 20, 20);
+            Rectangle closeRc = new Rectangle(rc.Right - 34, rc.Top + (h - 20) / 2 + (active ? 1 : 0), 20, 20);
             _closeRects[t] = closeRc;
             if (active || ReferenceEquals(t, _hoverCloseTab))
             {
@@ -1421,14 +1421,22 @@ internal sealed class MainForm : Form
             }
         }
 
-        // "+" button: Chrome-style transparent icon button (NO static background box!) + subtle pill only on hover
+        // "+" button: placed well away from the last tab's close button (safety gap so '×' never gets hit by mistake).
+        // Visual gap between '×' right edge and '+' left edge = 14px (inset) + 18px (offset) = 32px dead zone, plus a divider line in between.
         int lastRight = margin;
         foreach (var kv in _tabRects)
         {
             if (kv.Key.Right > lastRight) lastRight = kv.Key.Right;
         }
-        int ph = Math.Min(26, h - 2);
-        _plusBtnRect = new Rectangle(Math.Min(lastRight + 5, _tabStrip.Width - 38), y + (h - ph) / 2, 26, ph);
+        // Subtle vertical separator line between last tab and '+' button
+        if (_tabRects.Count > 0)
+        {
+            int sepX = lastRight + 8;
+            using (var sepLinePen = new Pen(Color.FromArgb(198, 215, 206), 1))
+                g.DrawLine(sepLinePen, sepX, y + 5, sepX, _tabStrip.Height - 6);
+        }
+        int ph = Math.Min(28, h - 2);
+        _plusBtnRect = new Rectangle(Math.Min(lastRight + 18, _tabStrip.Width - 36), y + (h - ph) / 2, 28, ph);
         Rectangle pr = _plusBtnRect;
         if (_hoverPlus)
         {

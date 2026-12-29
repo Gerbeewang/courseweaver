@@ -7,14 +7,14 @@ CourseWeaver（课件工作台）是一个 Windows 桌面软件，用来编辑�
 > - **运行平台**：Windows 10 / 11（64 位）
 > - **运行要求**：系统装有 Microsoft Edge WebView2 Runtime（Windows 11 默认自带）。没有的话软件启动会提示，去[微软官网](https://developer.microsoft.com/microsoft-edge/webview2/)下载 **Evergreen Standalone Installer（x64）** 免费安装即可。
 > - **许可证**：MIT（详见 [LICENSE](LICENSE)）。
-> - **直接下载免安装 EXE**：到 [GitHub Releases](https://github.com/ShanUmx/courseweaver/releases/latest) 下载最新的 `courseweaver-v*.zip`，解压后直接双击 `课件工作台.exe` 即可运行（单文件绿色版，无需安装 .NET，Windows 11 自带所需 WebView2 内核）。也可以自行 **从源码编译**（见下文）。
+> - **直接下载免安装 EXE**：到 [GitHub Releases](https://github.com/ShanUmx/courseweaver/releases/latest) 下载最新的 `courseweaver-v*.zip`，解压后直接双击 `courseweaver.exe` 即可运行（单文件绿色版，无需安装 .NET，Windows 11 自带所需 WebView2 内核）。也可以自行 **从源码编译**（编译产物为纯英文名 `courseweaver.exe`，不依赖中文路径）。
 > - **提示**：Windows 首次运行未签名的开源 EXE 可能弹出 SmartScreen「Windows 已保护你的电脑」提示，点击「更多信息」→「仍要运行」即可（不放心的话建议自己从源码编译）。软件不强制关联 `.html` 后缀（双击 `.html` 默认用浏览器打开），在软件里点「打开」或把文件拖进窗口即可。
 
 ![主编辑界面](docs/images/01-editor.png)
 
 ## 怎么打开文件
 
-把 `.html` 文件**拖进软件窗口**，或者点右上角 **「打开」** 按钮（快捷键 `Ctrl+O`）选择文件；也可以把文件路径作为参数传给 `课件工作台.exe`。
+把 `.html` 文件**拖进软件窗口**，或者点右上角 **「打开」** 按钮（快捷键 `Ctrl+O`）选择文件；也可以把文件路径作为参数传给 `courseweaver.exe`。
 
 打开之后：
 
@@ -76,7 +76,7 @@ MCP 一共有 25 个工具（增删改查页面、精细 DOM 编辑、批量原�
 像浏览器一样使用标签栏（位于窗口最上方、标题栏下方）：
 
 - **新建标签**：点标签栏的 `+`、双击标签栏空白处、按 `Ctrl+T`，或点顶部「标签页」菜单选「新建空白标签页」。
-- **打开新文件**：默认情况下，再启动一次 `课件工作台.exe`（或再传一个 HTML 文件给它）会在**已有窗口里新开一个标签页**，不会把当前窗口替换掉。
+- **打开新文件**：默认情况下，再启动一次 `courseweaver.exe`（或再传一个 HTML 文件给它）会在**已有窗口里新开一个标签页**，不会把当前窗口替换掉。
 - **切换标签**：`Ctrl+Tab` / `Ctrl+Shift+Tab` 前后切换，`Ctrl+1` ~ `Ctrl+9` 跳到对应位置的标签，或直接点标签。
 - **重命名标签**：双击标签名即可就地修改（`Enter` 确认、`Esc` 取消）。**改的只是标签上显示的名字，不会改磁盘上的文件名**；也可以在右键菜单里重命名。
 - **拆出成独立窗口**：按住标签拖到标签栏外面松开、右键标签选「拆出为独立窗口」，或按 `Ctrl+N` 新开一个空白独立窗口。
@@ -100,7 +100,7 @@ MCP 一共有 25 个工具（增删改查页面、精细 DOM 编辑、批量原�
    - `mcp\courseware_workbench_mcp.js`：MCP 服务脚本；
    - `cw_data_dir.txt`：记录你上面选择的存储目录路径（如果你选了「暂不设置」，里面写的是 `NONE`，下次启动就不再弹那个询问卡片）。
 
-> **使用建议**：把 `课件工作台.exe` 放在自己有读写权限的目录（比如 `D:\Tools\` 或桌面文件夹），不要放进 `C:\Program Files\` 这类需要管理员权限才能写入的系统目录，否则释放运行文件时可能因权限不足失败。
+> **使用建议**：把 `courseweaver.exe` 放在自己有读写权限的目录（比如 `D:\Tools\` 或桌面文件夹），不要放进 `C:\Program Files\` 这类需要管理员权限才能写入的系统目录，否则释放运行文件时可能因权限不足失败。
 >
 > 想重置「首次启动询问」：删掉 EXE 旁边的 `cw_data_dir.txt` 后重新启动软件即可。想更改存储目录：打开「设置 → 存储与备份」直接修改或关闭（修改后旧目录里已有的备份不会自动搬迁）。
 
@@ -125,13 +125,13 @@ python shell/build.py
 执行过程：
 1. 把 `src/base.html` 和 `src/app/wb_*.js` 拼成 `build/app.html` 并生成图标；
 2. 对所有 JS 模块和拼好的完整脚本做 `node --check` 语法检查；
-3. 调用 `csc.exe` 编译生成 `release/课件工作台.exe`；
+3. 调用 `csc.exe` 编译生成 `release/courseweaver.exe`；
 4. 自动启动编译好的 EXE 做一次冒烟测试（验证第 1 页渲染、点击第 3 张卡片能翻到第 3 页）。
 
 产物位置：
 
 ```
-release/课件工作台.exe
+release/courseweaver.exe
 release/mcp/courseware_workbench_mcp.js
 ```
 
@@ -142,7 +142,7 @@ release/mcp/courseware_workbench_mcp.js
 | 卡在下载 WebView2 SDK / 下载超时 | 网络访问 nuget.org 不稳定。脚本会打印出官方 `.nupkg` 下载地址（`https://www.nuget.org/api/v2/package/Microsoft.Web.WebView2/1.0.4443.33`），用浏览器或代理下载后，以文件名 `microsoft.web.webview2.1.0.4443.33.nupkg`（保持全小写、带版本号）放进 `tools/.nuget_cache/`，再重跑 `python tools/setup_sdk.py` 和 `python shell/build.py` |
 | `python` 打不开或弹出微软商店 | 改用 `py -3 shell/build.py` 运行 |
 | `'node' 不是内部或外部命令` | Node.js 未加入 PATH，重新安装 Node 时勾选「Add to PATH」并重启终端 |
-| C# 编译完成但冒烟测试失败（例如 SmartScreen 拦截、远程桌面限制弹窗） | 如果 `release/课件工作台.exe` 已经生成且能手动双击打开，可用 `python shell/build.py --no-smoke` 只编译跳过冒烟 |
+| C# 编译完成但冒烟测试失败（例如 SmartScreen 拦截、远程桌面限制弹窗） | 如果 `release/courseweaver.exe` 已经生成且能手动双击打开，可用 `python shell/build.py --no-smoke` 只编译跳过冒烟 |
 
 ## 常用快捷键
 

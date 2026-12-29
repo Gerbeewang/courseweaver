@@ -11,7 +11,7 @@ AI 客户端 (stdio JSON-RPC)
 courseware_workbench_mcp.js  (Node.js 进程，零第三方依赖)
         │  HTTP 127.0.0.1:<port>/exec  (携带 expectedWindowId)
         ▼
-课件工作台.exe 里每个标签页各自的 HttpListener (端口 17863 起自动分配)
+courseweaver.exe 里每个标签页各自的 HttpListener (端口 17863 起自动分配)
         │
         ▼
 该标签页自己的 WebView2 实例 (执行 JS 操作课件)

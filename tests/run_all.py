@@ -12,7 +12,7 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-EXE = os.path.join(ROOT, "release", "课件工作台.exe")
+EXE = os.path.join(ROOT, "release", "courseweaver.exe")
 PTR = os.path.join(os.path.dirname(EXE), "cw_data_dir.txt")
 
 CORE_SUITES = [

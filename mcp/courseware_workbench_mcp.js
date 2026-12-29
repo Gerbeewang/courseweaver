@@ -2,7 +2,7 @@
 /**
  * 课件工作台 MCP Server v2 (stdio transport, zero external npm dependencies)
  *
- * Bridges MCP stdio clients to the running "课件工作台.exe" desktop app via 127.0.0.1 HTTP bridge.
+ * Bridges MCP stdio clients to the running "courseweaver.exe" desktop app via 127.0.0.1 HTTP bridge.
  * Also embeds a headless Chromium engine (Edge / Chrome via CDP over Node built-in WebSocket) for:
  *   - live_render_screenshot: render current whole HTML (or supplied html) with REAL JavaScript & CSS animations running,
  *     optionally execute JS snippets, capture console errors, and return native MCP image content blocks.

@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-Post-build smoke gate for 课件工作台.exe:
+Post-build smoke gate for courseweaver.exe:
 Launches the compiled exe on a temporary 3-page HTML file and verifies via CDP that:
 1. Main inline script completed without runtime exceptions (no boot aborts).
 2. #screen iframe has non-empty content loaded from the model (NOT an empty body).

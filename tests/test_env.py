@@ -11,7 +11,7 @@ def get_exe_path():
     custom = os.environ.get("CW_TEST_EXE")
     if custom:
         return custom
-    return os.path.join(ROOT_DIR, "release", "课件工作台.exe")
+    return os.path.join(ROOT_DIR, "release", "courseweaver.exe")
 
 
 def make_large_deck_html(page_count=66, min_bytes=0, title="示例课件"):
