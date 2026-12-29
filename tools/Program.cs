@@ -12,7 +12,7 @@ using System.Windows.Forms;
 using System.Web.Script.Serialization;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
-[assembly: System.Reflection.AssemblyVersion("1.8.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.8.3.0")]
 
 internal static class CwDataDir
 {
@@ -601,6 +601,7 @@ internal sealed class MainForm : Form
         public bool BridgeListenerRunning = false;
         public int BridgeListenerPort = 0;
         public string Title = "新标签页";
+        public string CustomTitle = null; // User-defined tab display label (rename); survives navigation & window moves
         public string InitialFile;
         public string PendingContent, PendingName, PendingPath;
         public bool PendingConfirm = false;
@@ -608,6 +609,7 @@ internal sealed class MainForm : Form
         public bool NavDone = false;
         public string RegFilePath = "";
         public bool IsClosing = false;
+        public int SuspendGeneration = 0;
         public bool DiscardApproved = false;
         public bool TabExitPromptActive = false;
         public bool WindowExitPromptActive = false;
@@ -716,8 +718,12 @@ internal sealed class MainForm : Form
         _tabStrip = new DoubleBufferedPanel();
         _tabStrip.Dock = DockStyle.Top;
         _tabStrip.Height = _stripHeight;
-        _tabStrip.BackColor = Color.FromArgb(238, 243, 240);
+        _tabStrip.BackColor = Color.FromArgb(230, 237, 233);
         _tabStrip.AllowDrop = true;
+        _tabStrip.DragEnter += TabStrip_DragEnter;
+        _tabStrip.DragOver += TabStrip_DragOver;
+        _tabStrip.DragLeave += delegate { _oleDropTargetTabStrip = false; try { RedrawTabStrip(); } catch { } };
+        _tabStrip.DragDrop += TabStrip_DragDrop;
         _tabStrip.MouseDown += TabStrip_MouseDown;
         _tabStrip.MouseUp += TabStrip_MouseUp;
         _tabStrip.MouseMove += TabStrip_MouseMove;
@@ -725,6 +731,10 @@ internal sealed class MainForm : Form
         _tabStrip.MouseLeave += TabStrip_MouseLeave;
         _tabStrip.Paint += delegate(object s, PaintEventArgs pe) { DrawTabStripGraphics(pe.Graphics); };
         Controls.Add(_tabStrip);
+        this.AllowDrop = true;
+        this.DragEnter += Form_DragEnterTab;
+        this.DragOver += Form_DragEnterTab;
+        this.DragDrop += Form_DragDropTab;
 
         Microsoft.Win32.SystemEvents.SessionEnding += delegate { _sessionEnding = true; };
         LiveForms.Add(this);
@@ -862,11 +872,21 @@ internal sealed class MainForm : Form
     {
         if (_stripRefreshTimer != null) return;
         _stripRefreshTimer = new Timer();
-        _stripRefreshTimer.Interval = 1200;
         _stripRefreshTimer.Tick += delegate
         {
-            try { LayoutTabStripChildren(); RedrawTabStrip(); } catch { }
+            try
+            {
+                foreach (var t in _tabs)
+                {
+                    if (ReferenceEquals(t, _activeTab)) continue;
+                    if (t.WebView == null || t.WebView.CoreWebView2 == null) continue;
+                    // Background tab titles are already synced via DocumentTitleChanged; only poll DOM filename if title still generic
+                    if (string.IsNullOrEmpty(t.Title) || t.Title == "新标签页") UpdateTabTitleAndRegAsync(t);
+                }
+            }
+            catch { }
         };
+        _stripRefreshTimer.Interval = 3000;;
         _stripRefreshTimer.Start();
     }
 
@@ -1049,11 +1069,20 @@ internal sealed class MainForm : Form
 
     private void UpdateTabTitleFromDocumentTitle(TabItem tab, string docTitle)
     {
+        // Guard: during navigation there is an intermediate empty title BEFORE document's real title loads.
+        // Never overwrite a known meaningful tab title with a transient blank/default workbench shell title.
         string clean = CleanDocTitleForTab(docTitle, tab);
-        tab.Title = string.IsNullOrWhiteSpace(clean) ? "新标签页" : clean;
-        if (ReferenceEquals(tab, _activeTab)) UpdateWindowTitleForActiveTab();
-        WriteAllTabRegFiles();
-        RedrawTabStrip();
+        bool cleanIsGeneric = string.IsNullOrWhiteSpace(clean) || clean == "新标签页";
+        if (cleanIsGeneric && !string.IsNullOrWhiteSpace(tab.Title) && tab.Title != "新标签页")
+        {
+            // Only keep existing filename if we are still on/about to load a file (PendingContent != null or InitialFile != null)
+            if (tab.PendingContent != null || !string.IsNullOrEmpty(tab.InitialFile)) return;
+        }
+        tab.Title = cleanIsGeneric ? "新标签页" : clean;
+        MainForm hf = tab.HostForm != null ? tab.HostForm : this;
+        if (ReferenceEquals(tab, hf._activeTab)) hf.UpdateWindowTitleForActiveTab();
+        hf.WriteTabRegFile(tab);
+        hf.RedrawTabStrip();
     }
 
     private async void UpdateTabTitleAndRegAsync(TabItem tab)
@@ -1063,12 +1092,14 @@ internal sealed class MainForm : Form
             if (tab.WebView == null || tab.WebView.CoreWebView2 == null) return;
             string raw = await tab.WebView.CoreWebView2.ExecuteScriptAsync("(function(){try{var fn=document.getElementById('filename');var bodyCls=document.body.className||'';if(fn&&fn.textContent.trim()&&bodyCls.indexOf('home')<0)return fn.textContent.trim();return ''}catch(e){return ''}})()");
             string val = _json.Deserialize<string>(raw) ?? "";
-            if (!string.IsNullOrWhiteSpace(val))
+            MainForm hf = tab.HostForm != null ? tab.HostForm : this;
+            string newT = string.IsNullOrWhiteSpace(val) ? "新标签页" : val.Trim();
+            if (!string.IsNullOrWhiteSpace(newT))
             {
-                tab.Title = val.Trim();
-                if (ReferenceEquals(tab, _activeTab)) UpdateWindowTitleForActiveTab();
-                WriteAllTabRegFiles();
-                RedrawTabStrip();
+                tab.Title = newT;
+                if (ReferenceEquals(tab, hf._activeTab)) hf.UpdateWindowTitleForActiveTab();
+                hf.WriteTabRegFile(tab);
+                hf.RedrawTabStrip();
             }
         }
         catch { }
@@ -1084,32 +1115,133 @@ internal sealed class MainForm : Form
         return t;
     }
 
+    [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+    private static readonly IntPtr HWND_TOP = new IntPtr(0);
+    private const uint SWP_NOSIZE = 0x0001;
+    private const uint SWP_NOMOVE = 0x0002;
+    private const uint SWP_NOACTIVATE = 0x0010;
+    private const uint SWP_SHOWWINDOW = 0x0040;
+    private const uint SWP_NOZORDER = 0x0004;
+
     public void SwitchToTab(TabItem tab)
     {
         if (tab == null || !_tabs.Contains(tab)) return;
+        if (ReferenceEquals(_activeTab, tab)) { _tabStrip.Invalidate(); return; }
+
+        TabItem prev = _activeTab;
         _activeTab = tab;
         _webView = tab.WebView;
         _webBridgeReady = tab.BridgeReady;
+
+        Rectangle targetBounds = new Rectangle(0, _tabStrip.Height, ClientSize.Width, Math.Max(60, ClientSize.Height - _tabStrip.Height));
+
+        // Resume target tab's renderer if suspended, immediately (before bringing to front)
+        try
+        {
+            if (tab.WebView != null && tab.WebView.CoreWebView2 != null && tab.WebView.CoreWebView2.IsSuspended)
+            {
+                tab.WebView.CoreWebView2.Resume();
+            }
+        }
+        catch { }
+
+        // Ensure target tab is visible & sized, then raise HWND in Z-order (keeps compositor surfaces alive -> zero white flash!)
         foreach (var t in _tabs)
         {
             if (t.WebView == null || t.WebView.IsDisposed) continue;
             bool active = ReferenceEquals(t, tab);
-            t.WebView.Visible = active;
             if (active)
             {
-                t.WebView.Bounds = new Rectangle(0, _tabStrip.Height, ClientSize.Width, Math.Max(60, ClientSize.Height - _tabStrip.Height));
-                t.WebView.Dock = DockStyle.None;
+                t.WebView.Bounds = targetBounds;
+                if (!t.WebView.Visible) t.WebView.Visible = true;
+                SetWindowPos(t.WebView.Handle, HWND_TOP, targetBounds.X, targetBounds.Y, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE);
                 t.WebView.BringToFront();
             }
+            else if (prev == null || !ReferenceEquals(t, prev))
+            {
+                // Other already-background tabs: keep them below target, ensure they are scheduled for suspend
+                ScheduleBackgroundSuspend(t);
+            }
         }
+
+        // Schedule previously active tab for background suspend (delayed ~1.2s, so rapid Ctrl+Tab cycling never pays suspend/resume cost)
+        if (prev != null && !ReferenceEquals(prev, tab)) ScheduleBackgroundSuspend(prev);
+
         _tabStrip.BringToFront();
-        LayoutTabStripChildren();
-        UpdateWindowTitleForActiveTab();
+        string newTitle = BuildWindowTitleText(GetTabDisplayTitle(tab));
+        if (Text != newTitle) Text = newTitle;
         RedrawTabStrip();
-        try { if (tab.WebView != null) tab.WebView.Focus(); } catch { }
-        // Notify active tab's JS so it knows it is now frontmost tab of this window
-        NotifyTabHostIdentity(tab);
+
+        // Defer non-visual work (Focus & JS notification) off the critical paint path.
+        // Guard against stealing focus from inline rename TextBox (double-click opens rename after first click's SwitchToTab!).
+        BeginInvoke(new Action(delegate
+        {
+            try
+            {
+                if (_activeRenameBox != null) return;
+                if (_tabStrip != null && !_tabStrip.IsDisposed && !_stripMouseDown && ReferenceEquals(tab, _activeTab) && tab.WebView != null && !tab.WebView.IsDisposed)
+                    tab.WebView.Focus();
+            }
+            catch { }
+        }));
+        WriteAllTabRegFilesThrottled();
     }
+
+
+    private static string GetTabDisplayTitle(TabItem t)
+    {
+        if (t == null) return "新标签页";
+        if (!string.IsNullOrWhiteSpace(t.CustomTitle)) return t.CustomTitle.Trim();
+        return string.IsNullOrWhiteSpace(t.Title) ? "新标签页" : t.Title;
+    }
+
+    private string BuildWindowTitleText(string tabTitle)
+    {
+        if (string.IsNullOrEmpty(tabTitle) || tabTitle == "新标签页" || tabTitle == "HTML 工作台") return "课件工作台 [窗口 " + _winNum + "]";
+        return tabTitle + " - 课件工作台 [窗口 " + _winNum + "]";
+    }
+
+    private void ScheduleBackgroundSuspend(TabItem t)
+    {
+        if (t == null || t.IsClosing || t.WebView == null || t.WebView.CoreWebView2 == null) return;
+        // Cancel previous timer token for this tab
+        t.SuspendGeneration++;
+        int gen = t.SuspendGeneration;
+        System.Threading.Tasks.Task.Delay(1200).ContinueWith(_ =>
+        {
+            try
+            {
+                if (t.IsClosing || t.SuspendGeneration != gen) return;
+                MainForm host = t.HostForm != null ? t.HostForm : this;
+                if (ReferenceEquals(host._activeTab, t)) return;
+                if (host.IsDisposed || !host.IsHandleCreated) return;
+                host.BeginInvoke(new Action(() =>
+                {
+                    try
+                    {
+                        if (t.IsClosing || t.SuspendGeneration != gen || ReferenceEquals(host._activeTab, t)) return;
+                        if (t.WebView != null && t.WebView.CoreWebView2 != null && !t.WebView.CoreWebView2.IsSuspended)
+                            t.WebView.CoreWebView2.TrySuspendAsync();
+                    }
+                    catch { }
+                }));
+            }
+            catch { }
+        });
+    }
+
+    private bool _regFlushPending = false;
+    private void WriteAllTabRegFilesThrottled()
+    {
+        _regFlushPending = true;
+        System.Threading.Tasks.Task.Delay(400).ContinueWith(_ =>
+        {
+            if (!_regFlushPending) return;
+            _regFlushPending = false;
+            try { if (!IsDisposed && IsHandleCreated) BeginInvoke(new Action(WriteAllTabRegFiles)); } catch { }
+        });
+    }
+
 
     private void ActivateTabByIndex(int zeroBasedIdx)
     {
@@ -1126,6 +1258,22 @@ internal sealed class MainForm : Form
     }
 
     public System.Threading.Tasks.Task OpenBlankTabPublic() { return CreateAndShowNewTabAsync(null, null); }
+    public void OpenNewIndependentWindowPublic()
+    {
+        try
+        {
+            var nf = new MainForm(_webDir, null) { _isTestIsolated = _isTestIsolated };
+            Rectangle srcRect = RectangleToScreen(new Rectangle(0, 0, Width, Height));
+            nf.StartPosition = FormStartPosition.Manual;
+            Rectangle wa = Screen.FromRectangle(srcRect).WorkingArea;
+            int nx = srcRect.Left + 56, ny = srcRect.Top + 44;
+            if (nx + nf.Width > wa.Right) nx = Math.Max(wa.Left, wa.Right - nf.Width - 24);
+            if (ny + nf.Height > wa.Bottom) ny = Math.Max(wa.Top, wa.Bottom - nf.Height - 24);
+            nf.Location = new Point(Math.Max(wa.Left + 12, nx), Math.Max(wa.Top + 12, ny));
+            nf.Show(); nf.Activate();
+        }
+        catch { }
+    }
     public void CloseActiveTabPublic() { RequestCloseTabAsync(_activeTab); }
     public void CycleTabsPublic(int dir) { CycleTabs(dir); }
     public void ActivateTabIndexPublic(int idx) { ActivateTabByIndex(idx); }
@@ -1144,19 +1292,25 @@ internal sealed class MainForm : Form
 
     private void UpdateWindowTitleForActiveTab()
     {
-        string t = _activeTab != null ? _activeTab.Title : "课件工作台";
-        if (t == "新标签页" || t == "HTML 工作台") Text = "课件工作台 [窗口 " + _winNum + "]";
-        else Text = t + " - 课件工作台 [窗口 " + _winNum + "]";
+        string t = _activeTab != null ? GetTabDisplayTitle(_activeTab) : "课件工作台";
+        string newT = (t == "新标签页" || t == "HTML 工作台") ? ("课件工作台 [窗口 " + _winNum + "]") : (t + " - 课件工作台 [窗口 " + _winNum + "]");
+        if (Text != newT) Text = newT;
     }
+
 
     private void LayoutTabStripChildren()
     {
-        // Resize active tab to fill area below tab strip
         if (_activeTab != null && _activeTab.WebView != null && !_activeTab.WebView.IsDisposed)
         {
-            _activeTab.WebView.Bounds = new Rectangle(0, _tabStrip.Height, ClientSize.Width, Math.Max(60, ClientSize.Height - _tabStrip.Height));
+            Rectangle rc = new Rectangle(0, _tabStrip.Height, ClientSize.Width, Math.Max(60, ClientSize.Height - _tabStrip.Height));
+            if (_activeTab.WebView.Bounds != rc)
+            {
+                if (_activeTab.WebView.Dock != DockStyle.None) _activeTab.WebView.Dock = DockStyle.None;
+                _activeTab.WebView.Bounds = rc;
+            }
         }
     }
+
 
     protected override void OnResize(EventArgs e)
     {
@@ -1172,6 +1326,10 @@ internal sealed class MainForm : Form
     private bool _stripMouseDown = false;
     private TabItem _mouseDownTab = null;
     private bool _tearingOut = false;
+    private bool _oleDraggingTab = false;
+    private bool _oleDropTargetTabStrip = false;
+    private int _dragInsertIndicatorIdx = -1;
+    public TabItem _pendingOleDropTargetPreview = null;
 
     private void RedrawTabStrip()
     {
@@ -1180,96 +1338,135 @@ internal sealed class MainForm : Form
     }
 
     private TabItem _hoverCloseTab = null;
+    private bool _hoverPlus = false;
     private TabItem _hoverTab = null;
 
     private void DrawTabStripGraphics(Graphics g)
     {
-        g.Clear(Color.FromArgb(238, 243, 240));
+        // Chrome-like strip: soft cool grey backdrop, active tab white card flush with bottom edge so it fuses with white header
+        g.Clear(Color.FromArgb(230, 237, 233));
         g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
         g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
-
-        using (var bgBrush = new SolidBrush(Color.FromArgb(238, 243, 240))) g.FillRectangle(bgBrush, 0, 0, _tabStrip.Width, _tabStrip.Height);
 
         _tabRects.Clear();
         _closeRects.Clear();
 
-        int margin = 6;
-        int tabMaxW = 236;
+        int margin = 8;
+        int tabMaxW = 224;
         int tabMinW = 100;
-        int availW = Math.Max(120, _tabStrip.Width - 60);
+        int availW = Math.Max(120, _tabStrip.Width - 64);
         int perW = _tabs.Count > 0 ? Math.Min(tabMaxW, Math.Max(tabMinW, (availW - margin) / _tabs.Count)) : tabMaxW;
         int x = margin;
-        int y = 5;
-        int h = _tabStrip.Height - y;
+        int y = 6;
+        int h = _tabStrip.Height - y; // touches bottom of strip -> merges into white toolbar
 
-        Font fTitle = new Font("Microsoft YaHei UI", 9F, FontStyle.Regular);
-        Font fTitleActive = new Font("Microsoft YaHei UI", 9F, FontStyle.Bold);
-        Font fClose = new Font("Segoe UI", 10.5F, FontStyle.Regular);
-        Font fPlus = new Font("Segoe UI", 13F, FontStyle.Bold);
+        Font fTitle = new Font("Microsoft YaHei UI", 8.5F, FontStyle.Regular);
+        Font fTitleActive = new Font("Microsoft YaHei UI", 8.5F, FontStyle.Bold);
+        Font fClose = new Font("Segoe UI", 9.5F, FontStyle.Regular);
+        Font fPlus = new Font("Segoe UI", 12F, FontStyle.Bold);
 
-        foreach (var t in _tabs)
+        // Draw active tab AFTER inactive tabs so its rounded top overlaps neighbors cleanly like Chrome
+        var ordered = new List<TabItem>();
+        foreach (var t in _tabs) if (!ReferenceEquals(t, _activeTab)) ordered.Add(t);
+        if (_activeTab != null && _tabs.Contains(_activeTab)) ordered.Add(_activeTab);
+
+        foreach (var t in ordered)
         {
-            if (x + perW > _tabStrip.Width - 44) break;
+            int idx = _tabs.IndexOf(t);
+            int tx = margin + idx * perW;
+            if (tx + perW > _tabStrip.Width - 46) continue;
             bool active = ReferenceEquals(t, _activeTab);
             bool hover = ReferenceEquals(t, _hoverTab);
-            Rectangle rc = new Rectangle(x, y, perW - 3, h);
-            _tabRects.Add(new KeyValuePair<Rectangle, TabItem>(rc, t));
+            Rectangle rc = new Rectangle(tx, active ? y - 2 : y, perW - 2, active ? h + 2 : h - 2);
+            _tabRects.Add(new KeyValuePair<Rectangle, TabItem>(new Rectangle(tx, y - 2, perW - 2, h + 2), t));
 
-            Color fill = active ? Color.White : (hover ? Color.FromArgb(233, 241, 237) : Color.FromArgb(223, 232, 227));
+            Color fill = active ? Color.White : (hover ? Color.FromArgb(241, 246, 243) : Color.FromArgb(217, 228, 222));
             using (var brush = new SolidBrush(fill))
-            using (var path = RoundedRect(rc, 8))
+            using (var path = RoundedTabTop(rc, active ? 9 : 8))
             {
                 g.FillPath(brush, path);
-                if (active)
+                if (!active)
                 {
-                    using (var pen = new Pen(Color.FromArgb(210, 224, 217), 1)) g.DrawPath(pen, path);
-                    using (var accentBrush = new SolidBrush(Color.FromArgb(9, 104, 89)))
-                        g.FillRectangle(accentBrush, rc.Left + 14, rc.Top, Math.Min(42, rc.Width - 28), 2);
+                    using (var pen = new Pen(Color.FromArgb(205, 220, 213), 1)) g.DrawPath(pen, path);
                 }
             }
 
-            // Small teal document icon on left
-            Rectangle icoRc = new Rectangle(rc.Left + 11, rc.Top + (rc.Height - 13) / 2, 10, 13);
-            using (var ib = new SolidBrush(active ? Color.FromArgb(9, 104, 89) : Color.FromArgb(105, 140, 127)))
+            // Small document icon
+            Rectangle icoRc = new Rectangle(rc.Left + 12, rc.Top + (Math.Min(h, rc.Height) - 13) / 2 + (active ? 1 : 0), 10, 13);
+            using (var ib = new SolidBrush(active ? Color.FromArgb(9, 104, 89) : Color.FromArgb(115, 145, 132)))
             {
                 using (var ip = RoundedRect(icoRc, 2)) g.FillPath(ib, ip);
             }
 
-            // Title text
-            string txtTitle = string.IsNullOrWhiteSpace(t.Title) ? "新标签页" : t.Title;
-            Rectangle textRc = new Rectangle(icoRc.Right + 7, rc.Top + 2, Math.Max(16, rc.Width - 54), rc.Height - 4);
-            TextRenderer.DrawText(g, txtTitle, active ? fTitleActive : fTitle, textRc, active ? Color.FromArgb(18, 59, 49) : Color.FromArgb(58, 84, 75),
+            string txtTitle = GetTabDisplayTitle(t);
+            Rectangle textRc = new Rectangle(icoRc.Right + 7, rc.Top + 2, Math.Max(16, rc.Width - 54), h - 2);
+            TextRenderer.DrawText(g, txtTitle, active ? fTitleActive : fTitle, textRc, active ? Color.FromArgb(12, 48, 40) : Color.FromArgb(62, 88, 78),
                 TextFormatFlags.EndEllipsis | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
 
-            // Close X on tab (clearly visible contrast, red-tinted pill on hover)
-            Rectangle closeRc = new Rectangle(rc.Right - 27, rc.Top + (rc.Height - 20) / 2, 20, 20);
+            Rectangle closeRc = new Rectangle(rc.Right - 26, rc.Top + (h - 20) / 2 + (active ? 1 : 0), 20, 20);
             _closeRects[t] = closeRc;
             if (active || ReferenceEquals(t, _hoverCloseTab))
             {
-                Color pillBg = ReferenceEquals(t, _hoverCloseTab) ? Color.FromArgb(255, 228, 224) : Color.FromArgb(226, 236, 231);
+                Color pillBg = ReferenceEquals(t, _hoverCloseTab) ? Color.FromArgb(255, 226, 222) : Color.FromArgb(232, 240, 236);
                 using (var pb = new SolidBrush(pillBg))
                 using (var pp = RoundedRect(closeRc, 10)) g.FillPath(pb, pp);
             }
-            Color xCol = ReferenceEquals(t, _hoverCloseTab) ? Color.FromArgb(192, 57, 43) : (active ? Color.FromArgb(75, 106, 95) : Color.FromArgb(102, 128, 118));
+            Color xCol = ReferenceEquals(t, _hoverCloseTab) ? Color.FromArgb(196, 56, 43) : (active ? Color.FromArgb(80, 110, 99) : Color.FromArgb(105, 130, 120));
             using (var cb = new SolidBrush(xCol))
             {
                 SizeF csz = g.MeasureString("×", fClose);
-                g.DrawString("×", fClose, cb, closeRc.Left + (closeRc.Width - csz.Width) / 2, closeRc.Top + (closeRc.Height - csz.Height) / 2 - 1);
+                g.DrawString("×", fClose, cb, closeRc.Left + (closeRc.Width - csz.Width) / 2 - 0.5f, closeRc.Top + (closeRc.Height - csz.Height) / 2 - 1);
             }
-
-            x += perW;
         }
 
-        // "+" button
-        _plusBtnRect = new Rectangle(Math.Min(x + 4, _tabStrip.Width - 42), y + 1, 32, h - 2);
+        // "+" button: Chrome-style transparent icon button (NO static background box!) + subtle pill only on hover
+        int lastRight = margin;
+        foreach (var kv in _tabRects)
+        {
+            if (kv.Key.Right > lastRight) lastRight = kv.Key.Right;
+        }
+        int ph = Math.Min(26, h - 2);
+        _plusBtnRect = new Rectangle(Math.Min(lastRight + 5, _tabStrip.Width - 38), y + (h - ph) / 2, 26, ph);
         Rectangle pr = _plusBtnRect;
-        using (var path = RoundedRect(pr, 7))
-        using (var brush = new SolidBrush(Color.FromArgb(221, 234, 227))) g.FillPath(brush, path);
-        using (var cb = new SolidBrush(Color.FromArgb(9, 104, 89))) g.DrawString("+", fPlus, cb, pr.Left + 9, pr.Top + 4);
+        if (_hoverPlus)
+        {
+            using (var path = RoundedRect(pr, 7))
+            using (var brush = new SolidBrush(Color.FromArgb(205, 222, 213))) g.FillPath(brush, path);
+        }
+        using (var cb = new SolidBrush(Color.FromArgb(25, 92, 78)))
+        {
+            StringFormat sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+            g.DrawString("+", fPlus, cb, (RectangleF)pr, sf);
+        }
 
         fTitle.Dispose(); fTitleActive.Dispose(); fClose.Dispose(); fPlus.Dispose();
-        using (var sepPen = new Pen(Color.FromArgb(213, 226, 219))) g.DrawLine(sepPen, 0, _tabStrip.Height - 1, _tabStrip.Width, _tabStrip.Height - 1);
+        // Bottom border line ONLY across inactive regions (active tab bottom stays clean white connected to header)
+        if (_dragInsertIndicatorIdx >= 0)
+        {
+            int ix = margin + Math.Min(_tabs.Count, _dragInsertIndicatorIdx) * perW - 1;
+            using (var indPen = new Pen(Color.FromArgb(9, 104, 89), 3)) g.DrawLine(indPen, ix, 4, ix, _tabStrip.Height - 2);
+        }
+        using (var sepPen = new Pen(Color.FromArgb(222, 232, 227))) g.DrawLine(sepPen, 0, _tabStrip.Height - 1, _tabStrip.Width, _tabStrip.Height - 1);
+        if (_activeTab != null && _tabs.Contains(_activeTab))
+        {
+            int ai = _tabs.IndexOf(_activeTab);
+            int ax = margin + ai * perW;
+            Rectangle arc = new Rectangle(ax, y - 2, Math.Min(perW - 2, _tabStrip.Width - ax), h + 2);
+            using (var wb = new SolidBrush(Color.White)) g.FillRectangle(wb, ax, _tabStrip.Height - 4, arc.Width, 4);
+        }
     }
+
+    private static System.Drawing.Drawing2D.GraphicsPath RoundedTabTop(Rectangle r, int radius)
+    {
+        var path = new System.Drawing.Drawing2D.GraphicsPath();
+        int d = Math.Min(radius * 2, r.Width);
+        path.AddArc(r.X, r.Y, d, d, 180, 90);
+        path.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+        path.AddLine(r.Right, r.Bottom, r.X, r.Bottom);
+        path.CloseFigure();
+        return path;
+    }
+
 
 
 
@@ -1296,11 +1493,44 @@ internal sealed class MainForm : Form
         return Encoding.UTF8.GetString(buf);
     }
 
+    private void Form_DragEnterTab(object sender, DragEventArgs e)
+    {
+        try
+        {
+            var incoming = e.Data.GetData(typeof(TabItem).FullName) as TabItem;
+            if (incoming != null && !ReferenceEquals(incoming.HostForm, this))
+            {
+                e.Effect = DragDropEffects.Move;
+            }
+            else if (incoming != null)
+            {
+                e.Effect = DragDropEffects.Move;
+            }
+        }
+        catch { }
+    }
+
+    private async void Form_DragDropTab(object sender, DragEventArgs e)
+    {
+        try
+        {
+            var incoming = e.Data.GetData(typeof(TabItem).FullName) as TabItem;
+            if (incoming != null && !ReferenceEquals(incoming.HostForm, this))
+            {
+                await ImportSingleTabFromAnotherFormAsync(incoming, _tabs.Count);
+            }
+        }
+        catch { }
+    }
+
     private TabItem HitTestTab(Point p)
     {
         foreach (var kv in _tabRects) if (kv.Key.Contains(p)) return kv.Value;
         return null;
     }
+
+    private int _closeBtnPressedFor = -1;
+    private bool _plusBtnPressed = false;
 
     private void TabStrip_MouseDown(object sender, MouseEventArgs e)
     {
@@ -1309,20 +1539,28 @@ internal sealed class MainForm : Form
             _stripMouseDown = true;
             _dragStartPoint = e.Location;
             _tearingOut = false;
+            _mouseDownTab = null;
+            _closeBtnPressedFor = -1;
+            _plusBtnPressed = false;
+
             if (e.Button == MouseButtons.Right)
             {
                 var hit = HitTestTab(e.Location);
-                if (hit != null) ShowTabContextMenu(hit);
+                if (hit != null) { SwitchToTab(hit); ShowTabContextMenu(hit); }
                 return;
             }
             if (e.Button != MouseButtons.Left) return;
-            if (_plusBtnRect.Contains(e.Location)) { _mouseDownTab = null; return; }
+
+            if (_plusBtnRect.Contains(e.Location)) { _plusBtnPressed = true; return; }
             foreach (var kv in _closeRects)
             {
-                if (kv.Value.Contains(e.Location)) { _mouseDownTab = null; return; }
+                if (kv.Value.Contains(e.Location)) { _closeBtnPressedFor = _tabs.IndexOf(kv.Key); return; }
             }
             _mouseDownTab = HitTestTab(e.Location);
-            if (_mouseDownTab != null) SwitchToTab(_mouseDownTab);
+            if (_mouseDownTab != null && !ReferenceEquals(_activeTab, _mouseDownTab))
+            {
+                SwitchToTab(_mouseDownTab);
+            }
         }
         catch { }
     }
@@ -1331,50 +1569,27 @@ internal sealed class MainForm : Form
     {
         try
         {
-            if (_stripMouseDown && _mouseDownTab != null && (e.Button & MouseButtons.Left) != 0)
+            if (_stripMouseDown && _mouseDownTab != null && (e.Button & MouseButtons.Left) != 0 && !_oleDraggingTab)
             {
-                int dy = e.Y - _dragStartPoint.Y;
-                int dx = e.X - _dragStartPoint.X;
-                // Tear out vertically out of strip (pull down out of top of window or far below)
-                if (!_tearingOut && Math.Abs(dy) > 26 && (e.Y < -18 || e.Y > _tabStrip.Height + 22))
+                int dx = Math.Abs(e.X - _dragStartPoint.X);
+                int dy = Math.Abs(e.Y - _dragStartPoint.Y);
+                if (dx >= SystemInformation.DragSize.Width || dy >= SystemInformation.DragSize.Height)
                 {
-                    _tearingOut = true;
-                    _stripMouseDown = false;
-                    var tab = _mouseDownTab;
-                    _mouseDownTab = null;
-                    DetachTabToNewWindowAsync(tab, e.X, e.Y);
+                    // Start OLE drag! Supports reordering inside this strip, dropping on ANY other workbench tab strip,
+                    // dropping onto any part of another workbench window, OR dropping on desktop to tear into a new window.
+                    StartOleTabDrag(_mouseDownTab);
                     return;
                 }
-                // Horizontal reorder while dragging inside strip
-                if (!_tearingOut && Math.Abs(dx) > 24)
-                {
-                    int curIdx = _tabs.IndexOf(_mouseDownTab);
-                    int targetIdx = curIdx;
-                    for (int i = 0; i < _tabRects.Count; i++)
-                    {
-                        if (_tabRects[i].Key.Left + _tabRects[i].Key.Width / 2 > e.X) { targetIdx = i; break; }
-                        targetIdx = i + 1;
-                    }
-                    targetIdx = Math.Max(0, Math.Min(_tabs.Count - 1, targetIdx));
-                    if (targetIdx != curIdx && curIdx >= 0)
-                    {
-                        _tabs.RemoveAt(curIdx);
-                        _tabs.Insert(targetIdx, _mouseDownTab);
-                        _dragStartPoint = e.Location;
-                        WriteAllTabRegFiles();
-                        RedrawTabStrip();
-                    }
-                }
-                return;
             }
 
             // Hover feedback for close button & tab
             TabItem hoverC = null;
             foreach (var kv in _closeRects) { if (kv.Value.Contains(e.Location)) { hoverC = kv.Key; break; } }
             TabItem hoverT = HitTestTab(e.Location);
-            if (!ReferenceEquals(hoverC, _hoverCloseTab) || !ReferenceEquals(hoverT, _hoverTab))
+            bool hoverP = _plusBtnRect.Contains(e.Location);
+            if (!ReferenceEquals(hoverC, _hoverCloseTab) || !ReferenceEquals(hoverT, _hoverTab) || hoverP != _hoverPlus)
             {
-                _hoverCloseTab = hoverC; _hoverTab = hoverT;
+                _hoverCloseTab = hoverC; _hoverTab = hoverT; _hoverPlus = hoverP;
                 _tabStrip.Cursor = (hoverC != null || hoverT != null || _plusBtnRect.Contains(e.Location)) ? Cursors.Hand : Cursors.Default;
                 RedrawTabStrip();
             }
@@ -1382,47 +1597,189 @@ internal sealed class MainForm : Form
         catch { }
     }
 
-    private void TabStrip_MouseLeave(object sender, EventArgs e)
+    private void StartOleTabDrag(TabItem tab)
     {
-        _hoverCloseTab = null; _hoverTab = null;
-        try { RedrawTabStrip(); } catch { }
+        if (tab == null) return;
+        _oleDraggingTab = true;
+        _stripMouseDown = false;
+        try
+        {
+            // Make TabItem shareable via DataObject (reference within same AppDomain)
+            DataObject data = new DataObject();
+            data.SetData(typeof(TabItem).FullName, tab);
+            DragDropEffects effect = DoDragDrop(data, DragDropEffects.Move);
+            // If effect == None and mouse ended over desktop (outside ALL workbench windows), Chrome tears off into a new window!
+            if (!_isFormClosingProgrammatically && !_tearingOut && !tab.IsClosing && _tabs.Contains(tab))
+            {
+                Point mousePt = Cursor.Position;
+                if (!IsPointOverAnyWorkbenchWindow(mousePt) && effect != DragDropEffects.Move)
+                {
+                    DetachTabToNewWindowAsync(tab, mousePt.X, mousePt.Y);
+                }
+            }
+        }
+        catch { }
+        finally
+        {
+            _oleDraggingTab = false;
+            _dragInsertIndicatorIdx = -1;
+            _mouseDownTab = null;
+            try { RedrawTabStrip(); } catch { }
+        }
     }
 
+    private bool _isFormClosingProgrammatically = false;
 
+    private static bool IsPointOverAnyWorkbenchWindow(Point screenPt)
+    {
+        try
+        {
+            IntPtr h = WindowFromPointNative(screenPt);
+            // Walk up ancestor chain to see if any parent is a live MainForm HWND
+            while (h != IntPtr.Zero)
+            {
+                foreach (var f in LiveForms.Snapshot())
+                {
+                    try { if (f.Handle == h) return true; } catch { }
+                }
+                h = GetAncestor(h, 2 /* GA_ROOT */);
+            }
+        }
+        catch { }
+        return false;
+    }
+
+    [DllImport("user32.dll")] private static extern IntPtr WindowFromPointNative(Point pt);
+    [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr hwnd, uint gaFlags);
+
+    private void TabStrip_DragEnter(object sender, DragEventArgs e)
+    {
+        try
+        {
+            TabItem incoming = e.Data.GetData(typeof(TabItem).FullName) as TabItem;
+            _oleDropTargetTabStrip = incoming != null;
+            UpdateDragIndicator(e);
+        }
+        catch { }
+    }
+
+    private void TabStrip_DragOver(object sender, DragEventArgs e)
+    {
+        UpdateDragIndicator(e);
+    }
+
+    private void UpdateDragIndicator(DragEventArgs e)
+    {
+        TabItem incoming = e.Data.GetData(typeof(TabItem).FullName) as TabItem;
+        if (incoming == null) { e.Effect = DragDropEffects.None; return; }
+        e.Effect = DragDropEffects.Move;
+        Point localPt = _tabStrip.PointToClient(new Point(e.X, e.Y));
+        _oleDropTargetTabStrip = true;
+
+        // Compute insertion index among current tabs
+        int insertIdx = _tabs.Count;
+        foreach (var kv in _tabRects)
+        {
+            if (localPt.X < kv.Key.Left + kv.Key.Width / 2)
+            {
+                insertIdx = _tabs.IndexOf(kv.Value);
+                break;
+            }
+        }
+        // Ignore drop placeholder position for self (source form will close its original tab)
+        if (ReferenceEquals(incoming.HostForm, this) && _tabs.Contains(incoming))
+        {
+            int selfIdx = _tabs.IndexOf(incoming);
+            if (insertIdx == selfIdx || insertIdx == selfIdx + 1) insertIdx = selfIdx; // no-op indicator
+        }
+        if (_dragInsertIndicatorIdx != insertIdx)
+        {
+            _dragInsertIndicatorIdx = insertIdx;
+            RedrawTabStrip();
+        }
+    }
+
+    private async void TabStrip_DragDrop(object sender, DragEventArgs e)
+    {
+        try
+        {
+            TabItem incoming = e.Data.GetData(typeof(TabItem).FullName) as TabItem;
+            int insertIdx = _dragInsertIndicatorIdx;
+            _oleDropTargetTabStrip = false;
+            _dragInsertIndicatorIdx = -1;
+            RedrawTabStrip();
+            if (incoming == null || incoming.IsClosing) return;
+
+            if (ReferenceEquals(incoming.HostForm, this))
+            {
+                // Reorder inside same window!
+                if (!_tabs.Contains(incoming)) return;
+                int oldIdx = _tabs.IndexOf(incoming);
+                int targetIdx = insertIdx >= 0 ? insertIdx : (_tabs.IndexOf(HitTestTab(_tabStrip.PointToClient(new Point(e.X, e.Y)))) );
+                if (targetIdx < 0) targetIdx = _tabs.Count - 1;
+                _tabs.RemoveAt(oldIdx);
+                if (targetIdx > _tabs.Count) targetIdx = _tabs.Count;
+                _tabs.Insert(targetIdx, incoming);
+                SwitchToTab(incoming);
+                WriteAllTabRegFiles();
+                RedrawTabStrip();
+            }
+            else
+            {
+                // Cross-window drop: move THAT specific tab into THIS window's tab strip at insertIdx!
+                await ImportSingleTabFromAnotherFormAsync(incoming, insertIdx >= 0 ? insertIdx : _tabs.Count);
+            }
+        }
+        catch { }
+        finally
+        {
+            _oleDropTargetTabStrip = false;
+            _dragInsertIndicatorIdx = -1;
+            try { RedrawTabStrip(); } catch { }
+        }
+    }
 
     private void TabStrip_MouseUp(object sender, MouseEventArgs e)
     {
         try
         {
-            if (e.Button == MouseButtons.Left && !_tearingOut)
+            if (e.Button == MouseButtons.Left && !_tearingOut && !_oleDraggingTab)
             {
-                if (_plusBtnRect.Contains(e.Location))
+                if (_plusBtnPressed && _plusBtnRect.Contains(e.Location))
                 {
-                    CreateAndShowNewTabAsync(null, null);
+                    var _ = CreateAndShowNewTabAsync(null, null);
                 }
-                else
+                else if (_closeBtnPressedFor >= 0 && _closeBtnPressedFor < _tabs.Count)
                 {
-                    foreach (var kv in _closeRects)
-                    {
-                        if (kv.Value.Contains(e.Location)) { RequestCloseTabAsync(kv.Key); break; }
-                    }
+                    var ct = _tabs[_closeBtnPressedFor];
+                    if (_closeRects.ContainsKey(ct) && _closeRects[ct].Contains(e.Location)) RequestCloseTabAsync(ct);
                 }
             }
         }
         catch { }
         _stripMouseDown = false;
         _mouseDownTab = null;
+        _closeBtnPressedFor = -1;
+        _plusBtnPressed = false;
         _tearingOut = false;
     }
+
+    private void TabStrip_MouseLeave(object sender, EventArgs e)
+    {
+        _hoverCloseTab = null; _hoverTab = null; _hoverPlus = false;
+        try { RedrawTabStrip(); } catch { }
+    }
+
+
 
     private void TabStrip_MouseDoubleClick(object sender, MouseEventArgs e)
     {
         try
         {
-            if (e.Button == MouseButtons.Left && !_plusBtnRect.Contains(e.Location) && HitTestTab(e.Location) == null)
-            {
-                CreateAndShowNewTabAsync(null, null);
-            }
+            if (e.Button != MouseButtons.Left || _plusBtnRect.Contains(e.Location)) return;
+            TabItem hit = HitTestTab(e.Location);
+            if (hit != null) BeginInlineRenameTab(hit);
+            else CreateAndShowNewTabAsync(null, null);
         }
         catch { }
     }
@@ -1431,14 +1788,47 @@ internal sealed class MainForm : Form
     {
         var menu = new ContextMenuStrip();
         menu.Font = new Font("Microsoft YaHei UI", 9F);
-        menu.Items.Add("拆出为独立窗口", null, delegate { DetachTabToNewWindowAsync(tab, 120, 120); });
+
+        menu.Items.Add("重命名标签 (双击标签也可改)", null, delegate { SwitchToTab(tab); BeginInlineRenameTab(tab); });
+        if (!string.IsNullOrWhiteSpace(tab.CustomTitle))
+        {
+            menu.Items.Add("恢复默认名称", null, delegate { SetTabCustomTitle(tab, ""); });
+        }
+        menu.Items.Add("拆出为独立窗口", null, delegate { DetachTabToNewWindowAsync(tab, 160, 120); });
+
+        // Submenu: 移动到其他窗口 -> lists live other MainForms (in-process) & other processes
+        var moveSub = new ToolStripMenuItem("移动到其他窗口");
+        var liveTargets = GetOtherWindowsListForMenu();
+
+        liveTargets = GetOtherWindowsListForMenu();
+        if (liveTargets.Count == 0)
+        {
+            var emptyItem = moveSub.DropDownItems.Add("（暂无其他打开的窗口）");
+            emptyItem.Enabled = false;
+        }
+        else
+        {
+            foreach (var wt in liveTargets)
+            {
+                int wn = Convert.ToInt32(wt["winNum"]);
+                string lbl = "窗口 " + wn + "：" + Convert.ToString(wt["title"]);
+                if (lbl.Length > 46) lbl = lbl.Substring(0, 44) + "…";
+                var capturedWt = wt;
+                moveSub.DropDownItems.Add(lbl, null, async delegate
+                {
+                    await MoveSingleTabToAnotherWindowAsync(tab, capturedWt);
+                });
+            }
+        }
+        menu.Items.Add(moveSub);
+
         menu.Items.Add("复制此标签为新标签", null, async delegate
         {
             string html = await ExportTabHtmlWithNotesAsync(tab);
             if (!string.IsNullOrEmpty(html)) await CreateAndShowNewTabAsync(null, html);
         });
         menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add("关闭此标签", null, delegate { RequestCloseTabAsync(tab); });
+        menu.Items.Add("关闭此标签 (Ctrl+W)", null, delegate { RequestCloseTabAsync(tab); });
         menu.Items.Add("关闭其他标签", null, async delegate
         {
             var others = _tabs.Where(x => !ReferenceEquals(x, tab)).ToArray();
@@ -1446,6 +1836,273 @@ internal sealed class MainForm : Form
         });
         menu.Show(_tabStrip, new Point(30, _tabStrip.Height - 2));
     }
+
+
+    private TextBox _activeRenameBox = null;
+    private TabItem _renameTabRef = null;
+    private bool _renameCommitting = false;
+
+    public void BeginInlineRenameTab(TabItem tab)
+    {
+        if (tab == null || !_tabs.Contains(tab) || tab.IsClosing || _tabStrip == null) return;
+        CommitInlineRenameIfActive();
+
+        Rectangle tabR = new Rectangle(0, 0, 200, 30);
+        foreach (var kv in _tabRects) { if (ReferenceEquals(kv.Value, tab)) { tabR = kv.Key; break; } }
+
+        var tb = new TextBox();
+        tb.Font = new Font("Microsoft YaHei UI", 9F, FontStyle.Regular);
+        tb.Text = GetTabDisplayTitle(tab);
+        tb.MaxLength = 80;
+        tb.BorderStyle = BorderStyle.FixedSingle;
+        tb.BackColor = Color.White;
+        tb.ForeColor = Color.FromArgb(12, 48, 40);
+
+        int boxH = Math.Min(tabR.Height - 6, 28);
+        int boxY = tabR.Top + Math.Max(2, (tabR.Height - boxH) / 2);
+        int boxX = tabR.Left + 8;
+        int boxW = Math.Max(90, Math.Min(tabR.Width - 40, 220));
+        tb.Bounds = new Rectangle(boxX, boxY, boxW, boxH);
+
+        _activeRenameBox = tb;
+        _renameTabRef = tab;
+        _renameCommitting = false;
+
+        tb.KeyDown += delegate(object s, KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.Enter)
+            {
+                e.SuppressKeyPress = true; e.Handled = true;
+                CommitInlineRenameIfActive();
+            }
+            else if (e.KeyCode == Keys.Escape)
+            {
+                e.SuppressKeyPress = true; e.Handled = true;
+                CancelInlineRenameIfActive();
+            }
+        };
+        tb.KeyPress += delegate(object s, KeyPressEventArgs e)
+        {
+            if (e.KeyChar == (char)13) { e.Handled = true; CommitInlineRenameIfActive(); }
+            else if (e.KeyChar == (char)27) { e.Handled = true; CancelInlineRenameIfActive(); }
+        };
+        tb.Leave += delegate
+        {
+            CommitInlineRenameIfActive();
+        };
+
+        _tabStrip.Controls.Add(tb);
+        tb.BringToFront();
+        tb.Focus();
+        tb.SelectAll();
+    }
+
+    private void CommitInlineRenameIfActive()
+    {
+        if (_activeRenameBox == null || _renameCommitting) return;
+        _renameCommitting = true;
+        string val = _activeRenameBox.Text;
+        TabItem tab = _renameTabRef;
+        try { _tabStrip.Controls.Remove(_activeRenameBox); } catch { }
+        try { _activeRenameBox.Dispose(); } catch { }
+        _activeRenameBox = null;
+        _renameTabRef = null;
+        _renameCommitting = false;
+        if (tab != null && !tab.IsClosing) SetTabCustomTitle(tab, val);
+    }
+
+    private void CancelInlineRenameIfActive()
+    {
+        if (_activeRenameBox == null) return;
+        try { _tabStrip.Controls.Remove(_activeRenameBox); } catch { }
+        try { _activeRenameBox.Dispose(); } catch { }
+        _activeRenameBox = null;
+        _renameTabRef = null;
+        _renameCommitting = false;
+        RedrawTabStrip();
+    }
+
+    public void SetTabCustomTitle(TabItem tab, string newName)
+    {
+        if (tab == null || tab.IsClosing) return;
+        string clean = (newName ?? "").Trim();
+        if (clean.Length == 0) tab.CustomTitle = null;
+        else tab.CustomTitle = clean;
+
+        MainForm hf = tab.HostForm != null ? tab.HostForm : this;
+        hf.UpdateWindowTitleForActiveTab();
+        hf.WriteTabRegFile(tab);
+        hf.RedrawTabStrip();
+
+        // Also update in-tab JS variable so frontend & AI know custom label, and notify tab label changes
+        try
+        {
+            if (tab.WebView != null && tab.WebView.CoreWebView2 != null)
+            {
+                string js = "window.__cwTabCustomTitle = " + _json.Serialize(tab.CustomTitle ?? "") + ";";
+                tab.WebView.CoreWebView2.ExecuteScriptAsync(js);
+            }
+        }
+        catch { }
+    }
+
+    private List<Dictionary<string, object>> GetOtherWindowsListForMenu()
+    {
+        var res = new List<Dictionary<string, object>>();
+        var seenWinNums = new HashSet<int>();
+        foreach (var f in LiveForms.Snapshot())
+        {
+            if (ReferenceEquals(f, this)) continue;
+            if (seenWinNums.Contains(f.WinNum)) continue;
+            seenWinNums.Add(f.WinNum);
+            res.Add(new Dictionary<string, object> { { "winNum", f.WinNum }, { "title", f._activeTab != null ? f._activeTab.Title : f.Text }, { "sameProcess", true }, { "formRef", f } });
+        }
+        // Other processes from registry
+        try
+        {
+            string portsDir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "mcp", "ports");
+            if (Directory.Exists(portsDir))
+            {
+                foreach (string fp in Directory.GetFiles(portsDir, "*.json"))
+                {
+                    try
+                    {
+                        var d = _json.Deserialize<Dictionary<string, object>>(File.ReadAllText(fp, Encoding.UTF8));
+                        if (d == null || !d.ContainsKey("winNum") || !d.ContainsKey("pid")) continue;
+                        int wn = Convert.ToInt32(d["winNum"]);
+                        if (wn == _winNum || seenWinNums.Contains(wn)) continue;
+                        int pid = Convert.ToInt32(d["pid"]);
+                        bool alive = false;
+                        try { var pr = System.Diagnostics.Process.GetProcessById(pid); alive = !pr.HasExited; } catch { }
+                        if (!alive) continue;
+                        seenWinNums.Add(wn);
+                        res.Add(new Dictionary<string, object> { { "winNum", wn }, { "title", Convert.ToString(d["fileName"] ?? "窗口") }, { "sameProcess", false }, { "port", Convert.ToInt32(d["port"]) }, { "tabId", Convert.ToString(d["tabId"]) } });
+                    }
+                    catch { }
+                }
+            }
+        }
+        catch { }
+        res.Sort((a, b) => Convert.ToInt32(a["winNum"]).CompareTo(Convert.ToInt32(b["winNum"])));
+        return res;
+    }
+
+    // Move ONE specific tab into the other window represented by wt (in-process reparent OR cross-process seamless transfer)
+    private async System.Threading.Tasks.Task<bool> MoveSingleTabToAnotherWindowAsync(TabItem tab, Dictionary<string, object> wt)
+    {
+        // Resolve source form via tab.HostForm so ANY window can trigger moving a tab belonging to a sibling window!
+        MainForm srcForm = (tab != null && tab.HostForm != null) ? tab.HostForm : this;
+        if (tab == null || !srcForm._tabs.Contains(tab) || tab.IsClosing) return false;
+        try
+        {
+            // Case A: same process (LiveForms reference) -> TRUE zero-reload reparent, preserving undo history & all notes!
+            if (wt.ContainsKey("formRef") && wt["formRef"] is MainForm)
+            {
+                MainForm targetF = (MainForm)wt["formRef"];
+                if (ReferenceEquals(targetF, srcForm)) return true; // already there
+                bool ok = await targetF.ImportLiveWebViewTabAsync(srcForm, tab);
+                if (ok) { targetF.Activate(); return true; }
+                return false;
+            }
+
+            // Case B: cross-process -> write adopt JSON for THIS tab only, send WM_COPYDATA to target window's HWND to import seamlessly,
+            // and close source tab ONLY after target acknowledged/started importing (safe, never loses data).
+            string jsonFile = await WriteAdoptJsonForTabAsync(tab);
+            // Find target process HWND: match top-level windows owned by that pid
+            string hwndStr = FindMainWindowHwndForTabInRegistry(wt);
+            if (!string.IsNullOrEmpty(hwndStr))
+            {
+                string cmd = "{\"type\":\"adoptInHost\",\"hwnd\":" + hwndStr + ",\"jsonPath\":\"" + EscapeJsonStringStatic(jsonFile) + "\"}";
+                if (Program.SendIpcCommandToHost(new IntPtr(long.Parse(hwndStr)), cmd))
+                {
+                    await srcForm.CloseTabImmediateAsync(tab);
+                    return true;
+                }
+            }
+            return false;
+        }
+        catch { return false; }
+    }
+
+    private string FindMainWindowHwndForTabInRegistry(Dictionary<string, object> wt)
+    {
+        try
+        {
+            string portsDir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "mcp", "ports");
+            int targetWn = Convert.ToInt32(wt["winNum"]);
+            foreach (string fp in Directory.GetFiles(portsDir, "*.json"))
+            {
+                try
+                {
+                    var d = _json.Deserialize<Dictionary<string, object>>(File.ReadAllText(fp, Encoding.UTF8));
+                    if (d != null && Convert.ToInt32(d["winNum"]) == targetWn)
+                    {
+                        int pid = Convert.ToInt32(d["pid"]);
+                        var pr = System.Diagnostics.Process.GetProcessById(pid);
+                        if (pr != null && !pr.HasExited && pr.MainWindowHandle != IntPtr.Zero) return pr.MainWindowHandle.ToInt64().ToString();
+                    }
+                }
+                catch { }
+            }
+        }
+        catch { }
+        return "";
+    }
+
+    // Import ONE tab (from another MainForm in same process OR from drag-drop) into THIS window at specific insert index.
+    public async System.Threading.Tasks.Task ImportSingleTabFromAnotherFormAsync(TabItem tab, int insertIdx)
+    {
+        MainForm srcForm = tab.HostForm != null ? tab.HostForm : null;
+        if (srcForm == null || ReferenceEquals(srcForm, this)) return;
+        bool ok = await ImportLiveWebViewTabAtIndexAsync(srcForm, tab, insertIdx);
+        if (ok) Activate();
+    }
+
+    public async System.Threading.Tasks.Task<bool> ImportLiveWebViewTabAtIndexAsync(MainForm sourceForm, TabItem tab, int insertIdx)
+    {
+        if (tab == null || !sourceForm._tabs.Contains(tab) || tab.IsClosing) return false;
+
+        // Resume if suspended & ensure bridge keeps running with same port (AI bindings stay valid)
+        try { if (tab.WebView.CoreWebView2.IsSuspended) tab.WebView.CoreWebView2.Resume(); } catch { }
+
+        sourceForm._tabs.Remove(tab);
+        tab.WebView.Visible = false;
+        sourceForm.Controls.Remove(tab.WebView);
+        sourceForm.WriteAllTabRegFiles();
+        sourceForm.RedrawTabStrip();
+
+        tab.HostForm = this;
+        if (insertIdx < 0 || insertIdx > _tabs.Count) insertIdx = _tabs.Count;
+        _tabs.Insert(insertIdx, tab);
+        Controls.Add(tab.WebView);
+        SwitchToTab(tab);
+        NotifyTabHostIdentity(tab);
+        WriteAllTabRegFiles();
+        RedrawTabStrip();
+        UpdateWindowTitleForActiveTab();
+
+        if (sourceForm._tabs.Count == 0)
+        {
+            sourceForm._exitApproved = true;
+            sourceForm._forceClose = true;
+            sourceForm.Close();
+        }
+        else
+        {
+            if (sourceForm._activeTab == null || !sourceForm._tabs.Contains(sourceForm._activeTab))
+            {
+                sourceForm._activeTab = null; // force SwitchToTab to refresh Z-order
+                sourceForm.SwitchToTab(sourceForm._tabs[Math.Min(sourceForm._tabs.Count - 1, 0)]);
+                sourceForm.SwitchToTab(sourceForm._tabs[0]);
+            }
+            sourceForm.UpdateWindowTitleForActiveTab();
+            sourceForm.WriteAllTabRegFiles();
+        }
+        await System.Threading.Tasks.Task.Delay(1);
+        return true;
+    }
+
+
 
     // Drag tab button out or drop from another window -> handled via WM_MOUSEMOVE drag-to-desktop detection in WndProc too
     protected override void WndProc(ref Message m)
@@ -1482,27 +2139,54 @@ internal sealed class MainForm : Form
     {
         if (tab == null || !_tabs.Contains(tab) || tab.IsClosing) return;
 
-        // Same-process true reparent: preserves live DOM, undo stack (Ctrl+Z history!), annotations, scroll & zoom without reloading!
+        // In-process true reparent (keeps live undo stack, notes, scroll & DOM — zero reload).
+        // IMPORTANT UX: do NOT Show() the new form before importing — create it hidden (Opacity=0), reparent tab,
+        // position it near cursor / source window, THEN show it in one clean frame (no blank white flash!).
+        MainForm newForm = null;
         try
         {
-            var newForm = new MainForm(_webDir, null);
+            Point cursorScr = new Point(screenX, screenY);
+            // If called from non-mouse context (screenX<=0), use source window position + small offset
+            Rectangle srcBounds = RectangleToScreen(new Rectangle(0, 0, ClientSize.Width, ClientSize.Height));
+            Rectangle wa = Screen.FromRectangle(srcBounds).WorkingArea;
+
+            newForm = new MainForm(_webDir, null);
             newForm._suppressInitialBlankTab = true;
-            int offsetX = Math.Max(24, Math.Min(180, screenX % 180));
-            int offsetY = Math.Max(60, Math.Min(140, screenY % 120));
-            Point srcLoc = PointToScreen(new Point(0, 0));
-            Rectangle wa = Screen.FromPoint(srcLoc).WorkingArea;
+            newForm._isTestIsolated = _isTestIsolated;
             newForm.StartPosition = FormStartPosition.Manual;
-            int nx = srcLoc.X + 48, ny = srcLoc.Y + 36;
-            if (nx + newForm.Width > wa.Right) nx = Math.Max(wa.Left, wa.Right - newForm.Width - 40);
-            if (ny + newForm.Height > wa.Bottom) ny = Math.Max(wa.Top, wa.Bottom - newForm.Height - 40);
+
+            int targetW = Math.Min(wa.Width, Math.Max(960, srcBounds.Width));
+            int targetH = Math.Min(wa.Height, Math.Max(620, srcBounds.Height));
+            newForm.Size = new Size(targetW, targetH);
+
+            int nx, ny;
+            if (screenX > -10000 && screenY > -10000 && IsPointOnAnyScreen(cursorScr))
+            {
+                // Place new window so mouse sits right over its tab strip (like Chrome tear-off!)
+                nx = cursorScr.X - Math.Min(140, targetW / 4);
+                ny = Math.Max(wa.Top, cursorScr.Y - _tabStrip.Height / 2 - 28);
+            }
+            else
+            {
+                nx = srcBounds.Left + 48;
+                ny = srcBounds.Top + 36;
+            }
+            if (nx < wa.Left) nx = wa.Left + 12;
+            if (nx + targetW > wa.Right) nx = Math.Max(wa.Left, wa.Right - targetW - 12);
+            if (ny + targetH > wa.Bottom) ny = Math.Max(wa.Top, wa.Bottom - targetH - 12);
             newForm.Location = new Point(nx, ny);
+
+            // Force native handle creation WITHOUT painting a visible blank frame
+            newForm.Opacity = 0;
             newForm.Show();
-            // Ensure handle created
-            IntPtr h = newForm.Handle;
-            // Import via reparent (it handles switching tabs, updating titles & registries, closing empty source if last tab)
+            IntPtr handle = newForm.Handle;
+
             bool ok = await newForm.ImportLiveWebViewTabAsync(this, tab);
             if (ok)
             {
+                newForm.Location = new Point(nx, ny);
+                newForm.Size = new Size(targetW, targetH);
+                newForm.Opacity = 1;
                 newForm.Activate();
                 try { Program.ShowWindow(newForm.Handle, 9); Program.SetForegroundWindow(newForm.Handle); } catch { }
                 return;
@@ -1512,9 +2196,12 @@ internal sealed class MainForm : Form
                 try { newForm._forceClose = true; newForm.Close(); } catch { }
             }
         }
-        catch { }
+        catch
+        {
+            try { if (newForm != null && !newForm.IsDisposed) { newForm._forceClose = true; newForm.Close(); } } catch { }
+        }
 
-        // Fallback: cross-process adopt via JSON file
+        // Fallback: cross-process adopt via JSON file (with current page & rule & path preserved)
         string adoptFile = await WriteAdoptJsonForTabAsync(tab);
         try
         {
@@ -1533,18 +2220,39 @@ internal sealed class MainForm : Form
         await CloseTabImmediateAsync(tab);
     }
 
+    private static bool IsPointOnAnyScreen(Point pt)
+    {
+        try
+        {
+            foreach (Screen sc in Screen.AllScreens) { if (sc.Bounds.Contains(pt)) return true; }
+        }
+        catch { }
+        return false;
+    }
+
+
+
 
 
     private async System.Threading.Tasks.Task<string> WriteAdoptJsonForTabAsync(TabItem tab)
     {
         string html = await ExportTabHtmlWithNotesAsync(tab);
-        string savePath = "";
+        string savePath = "", ruleVal = "auto", sizeVal = "auto";
+        int hereIdx = 0; bool compactVal = false;
         try
         {
             if (tab != null && tab.WebView != null && tab.WebView.CoreWebView2 != null)
             {
-                string raw = await tab.WebView.CoreWebView2.ExecuteScriptAsync("String(typeof knownSavePath!=='undefined'?knownSavePath:'')");
-                savePath = _json.Deserialize<string>(raw) ?? "";
+                string raw = await tab.WebView.CoreWebView2.ExecuteScriptAsync("JSON.stringify({fp:(typeof knownSavePath!=='undefined'?knownSavePath:''), r:(typeof rule!=='undefined'?rule:'auto'), h:(typeof roots!=='undefined'&&roots)?Math.max(0,roots.indexOf(here)):0, sz:document.getElementById('size')?document.getElementById('size').value:'auto', cp:(typeof compact!=='undefined'?!!compact:false)})");
+                var meta = _json.Deserialize<Dictionary<string, object>>(_json.Deserialize<string>(raw) ?? "{}");
+                if (meta != null)
+                {
+                    savePath = meta.ContainsKey("fp") ? Convert.ToString(meta["fp"]) : "";
+                    ruleVal = meta.ContainsKey("r") ? Convert.ToString(meta["r"]) : "auto";
+                    sizeVal = meta.ContainsKey("sz") ? Convert.ToString(meta["sz"]) : "auto";
+                    try { hereIdx = Convert.ToInt32(meta["h"]); } catch { }
+                    compactVal = meta.ContainsKey("cp") && Convert.ToBoolean(meta["cp"]);
+                }
             }
         }
         catch { }
@@ -1555,9 +2263,15 @@ internal sealed class MainForm : Form
         d["html"] = html ?? "";
         d["title"] = tab != null ? tab.Title : "";
         d["filePath"] = savePath;
+        d["rule"] = ruleVal;
+        d["here"] = hereIdx;
+        d["size"] = sizeVal;
+        d["compact"] = compactVal;
         File.WriteAllText(file, _json.Serialize(d), new UTF8Encoding(false));
         return file;
     }
+
+
 
     private async System.Threading.Tasks.Task<string> ExportTabHtmlWithNotesAsync(TabItem tab)
     {
@@ -1587,48 +2301,96 @@ internal sealed class MainForm : Form
             string html = d != null && d.ContainsKey("html") ? Convert.ToString(d["html"]) : "";
             string filePath = d != null && d.ContainsKey("filePath") ? Convert.ToString(d["filePath"]) : "";
             string title = d != null && d.ContainsKey("title") ? Convert.ToString(d["title"]) : "网页.html";
+            string ruleVal = d != null && d.ContainsKey("rule") ? Convert.ToString(d["rule"]) : "auto";
+            string sizeVal = d != null && d.ContainsKey("size") ? Convert.ToString(d["size"]) : "auto";
+            int hereIdx = 0; bool compactVal = false;
+            try { if (d.ContainsKey("here")) hereIdx = Convert.ToInt32(d["here"]); } catch { }
+            try { if (d.ContainsKey("compact")) compactVal = Convert.ToBoolean(d["compact"]); } catch { }
             try { File.Delete(jsonFile); } catch { }
             if (string.IsNullOrWhiteSpace(html)) return;
 
-            // Create new tab with html content (sets knownSavePath via meta or set after load)
-            TabItem tab = await CreateAndShowNewTabAsync(null, html);
-            if (tab != null && tab.WebView != null)
-            {
-                if (!string.IsNullOrEmpty(filePath)) tab.InitialFile = filePath;
-                if (!string.IsNullOrEmpty(title)) tab.Title = title;
-                // After bridge ready, restore knownSavePath & title explicitly
-                var tmr = new Timer(); tmr.Interval = 400; int tries = 0;
-                tmr.Tick += async delegate
-                {
-                    tries++;
-                    if (tab.BridgeReady || tries > 40)
-                    {
-                        tmr.Stop(); tmr.Dispose();
-                        try
-                        {
-                            string js = "try{knownSavePath=" + _json.Serialize(filePath ?? "") + ";filename=" + _json.Serialize(title ?? "网页.html") + ";$('filename').textContent=filename;savedVer=verNow;isDirty=window.isDirty;update();}catch(e){}";
-                            if (tab.WebView != null && tab.WebView.CoreWebView2 != null)
-                                await tab.WebView.CoreWebView2.ExecuteScriptAsync(js);
-                            tab.Title = title;
-                            WriteAllTabRegFiles(); RedrawTabStrip(); UpdateWindowTitleForActiveTab();
-                        }
-                        catch { }
-                    }
-                };
-                tmr.Start();
-            }
-            // If this window was only an initial empty tab ("新标签页" home), close that empty initial tab so user sees just their adopted doc
+            await AdoptHtmlSeamlessAsync(html, title, filePath, ruleVal, hereIdx, sizeVal, compactVal);
+        }
+        catch { }
+    }
+
+    // Seamless cross-process transfer: create hidden-tab, load HTML + restore view position in background, then switch once ready.
+    public async System.Threading.Tasks.Task<TabItem> AdoptHtmlSeamlessAsync(string html, string title, string filePath, string ruleVal, int hereIdx, string sizeVal, bool compactVal)
+    {
+        // Remember previous active tab so newly created tab doesn't flash mid-load
+        TabItem prevActive = _activeTab;
+        var suppressSwitchGuard = new Action<TabItem>(t => { });
+        // Create new tab WebView2 without switching foreground away from current tab
+        var tab = new TabItem();
+        tab.HostForm = this;
+        tab.TabId = "t" + (++_tabSerial) + "_" + Guid.NewGuid().ToString("N").Substring(0, 6);
+        tab.Title = string.IsNullOrEmpty(title) ? "新标签页" : title;
+        tab.InitialFile = string.IsNullOrEmpty(filePath) ? null : filePath;
+        tab.WebView = new WebView2
+        {
+            DefaultBackgroundColor = Color.FromArgb(237, 241, 239),
+            Dock = DockStyle.None,
+            Visible = false,
+            Bounds = new Rectangle(0, _tabStrip.Height, ClientSize.Width, Math.Max(100, ClientSize.Height - _tabStrip.Height))
+        };
+        Controls.Add(tab.WebView);
+        _tabs.Add(tab);
+
+        CoreWebView2Environment sharedEnv = await EnsureSharedEnvAsync();
+        await tab.WebView.EnsureCoreWebView2Async(sharedEnv);
+        ConfigureTabCore(tab);
+
+        try { StartBridgeForTab(tab, 17863); } catch { }
+
+        tab.WebView.CoreWebView2.Navigate("https://" + VirtualHost + "/app.html?v=" + Assembly.GetExecutingAssembly().GetName().Version.ToString());
+
+        // Keep original active tab in front during load
+        if (prevActive != null && _tabs.Contains(prevActive))
+        {
+            _activeTab = prevActive;
+            prevActive.WebView.BringToFront();
+        }
+
+        // Wait until bridge ready (JS loaded) up to 20s
+        for (int i = 0; i < 100 && !tab.BridgeReady; i++) await System.Threading.Tasks.Task.Delay(150);
+        if (!tab.IsClosing && tab.WebView != null && tab.WebView.CoreWebView2 != null)
+        {
+            // Load HTML & restore view settings using restoreSnapshot (preserves rule, page index, size, compact, knownSavePath)
+            string jsRestore = string.Format(
+                "(function(){{try{{" +
+                "var snap={{html:{0},rule:{1},here:{2},size:{3},compact:{4},filename:{5},filePath:{6},savedVer:1}};" +
+                "restoreSnapshot(snap);verNow=++verSeq;savedVer=verNow;changed=verNow;update();return true;" +
+                "}}catch(e){{return String(e)}}}})())",
+                _json.Serialize(html), _json.Serialize(ruleVal ?? "auto"), hereIdx.ToString(),
+                _json.Serialize(sizeVal ?? "auto"), compactVal ? "true" : "false",
+                _json.Serialize(title ?? "网页.html"), _json.Serialize(filePath ?? ""));
+            try { await tab.WebView.CoreWebView2.ExecuteScriptAsync(jsRestore); } catch { }
+            await System.Threading.Tasks.Task.Delay(250);
+        }
+
+        if (!tab.IsClosing)
+        {
+            tab.Title = string.IsNullOrWhiteSpace(title) ? "新标签页" : title;
+            SwitchToTab(tab);
+            NotifyTabHostIdentity(tab);
+            WriteAllTabRegFiles();
+            RedrawTabStrip();
+            UpdateWindowTitleForActiveTab();
+
+            // Close an untouched initial blank home tab (so adopting into a freshly spawned window doesn't leave '新标签页' clutter)
             foreach (var t in _tabs.ToArray())
             {
-                if (!ReferenceEquals(t, tab) && string.IsNullOrEmpty(t.InitialFile) && string.IsNullOrEmpty(t.PendingContent))
+                if (!ReferenceEquals(t, tab) && string.IsNullOrEmpty(t.InitialFile) && t.Title == "新标签页")
                 {
                     bool clean = await IsTabCleanAsync(t);
                     if (clean) await CloseTabImmediateAsync(t);
                 }
             }
         }
-        catch { }
+        return tab;
     }
+
+
 
     private void HandleIpcCommand(string json)
     {
@@ -2075,13 +2837,23 @@ internal sealed class MainForm : Form
                 string openPath = msg.ContainsKey("filePath") ? Convert.ToString(msg["filePath"]) : "";
                 try
                 {
-                    string exePath = Process.GetCurrentProcess().MainModule.FileName;
-                    ProcessStartInfo psi = new ProcessStartInfo();
-                    psi.FileName = exePath;
-                    psi.UseShellExecute = false;
-                    psi.Arguments = "--new-window" + ((!string.IsNullOrEmpty(openPath) && File.Exists(openPath)) ? (" \"" + Path.GetFullPath(openPath) + "\"") : "");
-                    Process.Start(psi);
-                    SendReply(reqId, "{\"ok\":true}");
+                    // Create independent window IN THE SAME PROCESS (like Chrome Ctrl+N):
+                    // -> instant window creation (shares Chromium env), zero-reload tab moves between windows, full OLE drag support!
+                    var nf = new MainForm(_webDir, (!string.IsNullOrEmpty(openPath) && File.Exists(openPath)) ? Path.GetFullPath(openPath) : null);
+                    nf._isTestIsolated = _isTestIsolated;
+                    // Cascade slightly offset from current window so user sees both panels
+                    Rectangle srcRect = RectangleToScreen(new Rectangle(0, 0, Width, Height));
+                    Rectangle wa = Screen.FromRectangle(srcRect).WorkingArea;
+                    int nx = srcRect.Left + 56, ny = srcRect.Top + 44;
+                    if (nx + nf.Width > wa.Right) nx = Math.Max(wa.Left, wa.Right - nf.Width - 24);
+                    if (ny + nf.Height > wa.Bottom) ny = Math.Max(wa.Top, wa.Bottom - nf.Height - 24);
+                    if (nx < wa.Left) nx = wa.Left + 16;
+                    if (ny < wa.Top) ny = wa.Top + 16;
+                    nf.StartPosition = FormStartPosition.Manual;
+                    nf.Location = new Point(nx, ny);
+                    nf.Show();
+                    nf.Activate();
+                    SendReply(reqId, "{\"ok\":true,\"sameProcess\":true}");
                 }
                 catch (Exception ex) { SendReply(reqId, "{\"ok\":false,\"error\":\"" + EscapeJsonString(ex.Message) + "\"}"); }
             }
@@ -2140,6 +2912,36 @@ internal sealed class MainForm : Form
                 else if (msg.ContainsKey("relative")) CycleTabs(Convert.ToInt32(msg["relative"]));
                 SendReply(reqId, "{\"ok\":true}");
             }
+            else if (type == "renameTabReq")
+            {
+                string reqId = msg.ContainsKey("reqId") ? Convert.ToString(msg["reqId"]) : "";
+                string tid = msg.ContainsKey("tabId") ? Convert.ToString(msg["tabId"]) : "";
+                string newName = msg.ContainsKey("newName") ? Convert.ToString(msg["newName"]) : "";
+                TabItem rt = !string.IsNullOrEmpty(tid) ? FindTabById(tid) : tab;
+                if (rt != null) SetTabCustomTitle(rt, newName);
+                SendReply(reqId, "{\"ok\":true,\"customTitle\":\"" + EscapeJsonString(rt != null ? (rt.CustomTitle ?? "") : "") + "\"}");
+            }
+            else if (type == "moveTabToWindowReq")
+            {
+                string reqId = msg.ContainsKey("reqId") ? Convert.ToString(msg["reqId"]) : "";
+                string tid = msg.ContainsKey("tabId") ? Convert.ToString(msg["tabId"]) : "";
+                int toWn = msg.ContainsKey("targetWinNum") ? Convert.ToInt32(msg["targetWinNum"]) : 0;
+                TabItem tabMove = !string.IsNullOrEmpty(tid) ? FindTabById(tid) : null;
+                if (tabMove == null && string.IsNullOrEmpty(tid)) tabMove = tab;
+
+                MainForm targetFormDirect = null;
+                foreach (var f in LiveForms.Snapshot()) { if (f.WinNum == toWn) { targetFormDirect = f; break; } }
+
+                bool okM = false;
+                if (tabMove != null && targetFormDirect != null)
+                {
+                    MainForm srcF = tabMove.HostForm != null ? tabMove.HostForm : this;
+                    if (ReferenceEquals(srcF, targetFormDirect)) okM = true;
+                    else okM = await targetFormDirect.ImportLiveWebViewTabAsync(srcF, tabMove);
+                }
+                // Reply goes to the sender tab (mapped via _replyTargets of the form executing this method)
+                SendReply(reqId, "{\"ok\":" + (okM ? "true" : "false") + "}");
+            }
             else if (type == "mergeWindowIntoMeReq")
             {
                 string reqId = msg.ContainsKey("reqId") ? Convert.ToString(msg["reqId"]) : "";
@@ -2174,12 +2976,13 @@ internal sealed class MainForm : Form
                 string reqId = msg.ContainsKey("reqId") ? Convert.ToString(msg["reqId"]) : "";
                 try
                 {
-                    if (msg.ContainsKey("tabId")) { var tAct = FindTabById(Convert.ToString(msg["tabId"])); if (tAct != null) SwitchToTab(tAct); }
-                    else if (!ReferenceEquals(tab, _activeTab)) SwitchToTab(tab);
-                    if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
-                    Program.ShowWindow(this.Handle, 9);
-                    Program.SetForegroundWindow(this.Handle);
-                    Activate();
+                    TabItem targetTab = msg.ContainsKey("tabId") ? FindTabById(Convert.ToString(msg["tabId"])) : tab;
+                    MainForm hostF = (targetTab != null && targetTab.HostForm != null) ? targetTab.HostForm : this;
+                    if (targetTab != null && !ReferenceEquals(hostF._activeTab, targetTab)) hostF.SwitchToTab(targetTab);
+                    if (hostF.WindowState == FormWindowState.Minimized) hostF.WindowState = FormWindowState.Normal;
+                    Program.ShowWindow(hostF.Handle, 9);
+                    Program.SetForegroundWindow(hostF.Handle);
+                    hostF.Activate();
                     SendReply(reqId, "{\"ok\":true}");
                 }
                 catch (Exception ex) { SendReply(reqId, "{\"ok\":false,\"error\":\"" + EscapeJsonString(ex.Message) + "\"}"); }
@@ -2450,6 +3253,12 @@ internal sealed class MainForm : Form
     {
         if (string.IsNullOrEmpty(tid)) return null;
         foreach (var t in _tabs) { if (string.Equals(t.TabId, tid, StringComparison.Ordinal) && !t.IsClosing) return t; }
+        // Also search across all MainForms in this process (tabs can be addressed from any window)
+        foreach (var f in LiveForms.Snapshot())
+        {
+            if (ReferenceEquals(f, this)) continue;
+            foreach (var t in f._tabs) { if (string.Equals(t.TabId, tid, StringComparison.Ordinal) && !t.IsClosing) return t; }
+        }
         return null;
     }
 
@@ -3250,7 +4059,7 @@ internal sealed class MainForm : Form
             if (!Directory.Exists(portsDir)) Directory.CreateDirectory(portsDir);
             string file = TabRegFilePathFor(tab);
             tab.RegFilePath = file;
-            string t = tab.Title;
+            string t = GetTabDisplayTitle(tab);
             string tabDisp = (string.IsNullOrEmpty(t) || t == "新标签页") ? "新标签页" : t;
             MainForm hf = tab.HostForm != null ? tab.HostForm : this;
             string title = (string.IsNullOrEmpty(t) || t == "新标签页") ? ("课件工作台 [窗口 " + hf._winNum + "]") : (t + " - 课件工作台 [窗口 " + hf._winNum + "]");
@@ -3269,6 +4078,7 @@ internal sealed class MainForm : Form
             d["port"] = tab.BridgeListenerPort;
             d["title"] = title;
             d["fileName"] = tabDisp;
+            d["customTitle"] = tab.CustomTitle ?? "";
             d["updatedAt"] = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff");
             string tmp = file + ".tmp_" + Guid.NewGuid().ToString("N").Substring(0, 4);
             File.WriteAllText(tmp, _json.Serialize(d), new UTF8Encoding(false));
@@ -3344,7 +4154,7 @@ internal sealed class MainForm : Form
                 h["hostWinId"] = _winNumId;
                 MainForm hostForHealth = tab.HostForm != null ? tab.HostForm : this; h["isActiveTab"] = ReferenceEquals(tab, hostForHealth._activeTab);
                 h["pid"] = Process.GetCurrentProcess().Id;
-                h["title"] = tab.Title ?? "";
+                h["title"] = GetTabDisplayTitle(tab);
                 responseJson = _json.Serialize(h);
             }
             else if (path == "exec")
@@ -3598,41 +4408,10 @@ internal sealed class MainForm : Form
 
     public async System.Threading.Tasks.Task<bool> ImportLiveWebViewTabAsync(MainForm sourceForm, TabItem tab)
     {
-        try
-        {
-            if (tab == null || !sourceForm._tabs.Contains(tab) || tab.IsClosing) return false;
-
-            // Stop source bridge HTTP listener? Keep its port & listener alive so existing AI bindings keep working!
-            // Only update tab.HostForm to point to THIS form (new host window). Bridge routes through tab.HostForm dynamically.
-            sourceForm._tabs.Remove(tab);
-            tab.WebView.Visible = false;
-            sourceForm.Controls.Remove(tab.WebView);
-            sourceForm.WriteAllTabRegFiles();
-            sourceForm.RedrawTabStrip();
-
-            tab.HostForm = this;
-            _tabs.Add(tab);
-            Controls.Add(tab.WebView);
-
-            SwitchToTab(tab);
-            NotifyTabHostIdentity(tab);
-            WriteAllTabRegFiles();
-
-            if (sourceForm._tabs.Count == 0)
-            {
-                sourceForm._exitApproved = true;
-                sourceForm._forceClose = true;
-                sourceForm.Close();
-            }
-            else
-            {
-                sourceForm.UpdateWindowTitleForActiveTab();
-            }
-            await System.Threading.Tasks.Task.Delay(1);
-            return true;
-        }
-        catch { return false; }
+        return await ImportLiveWebViewTabAtIndexAsync(sourceForm, tab, _tabs.Count);
     }
+
+
 
 
 

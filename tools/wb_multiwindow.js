@@ -121,6 +121,21 @@
   document.head.appendChild(st);
  }
 
+ async function showRenameTabPrompt(){
+  const id=await hostReq('getWindowIdentityReq',{},3000);
+  const cur=(typeof window.__cwTabCustomTitle==='string'&&window.__cwTabCustomTitle)?window.__cwTabCustomTitle:((document.getElementById('filename')&&document.body.className.indexOf('home')<0)?document.getElementById('filename').textContent.trim():'');
+  const box=ask('重命名当前标签','只改标签上显示的名字，不会修改你的磁盘文件名。清空后确认即可恢复默认名称。','确认改名',()=>{
+   const v=inp.value.trim();
+   hostReq('renameTabReq',{tabId:(id&&id.tabId)||'',newName:v},5000);
+   return true;
+  });
+  const f=inputField('标签名称',cur,()=>{});
+  const inp=f.lastChild;
+  inp.setAttribute('placeholder','输入标签显示名称…');
+  box.appendChild(f);
+  setTimeout(()=>{try{inp.focus();inp.select()}catch(_){}},40);
+ }
+
  function closeWinMenu(){const m=$('cwWinMenu');if(m)m.classList.remove('open')}
 
  function updateBadgeFromHost(){
@@ -160,6 +175,7 @@
       '<button type="button" id="cwMwHtmlTabBtn"><div class="mIco">⇥</div><div><b>打开 HTML 到新标签页…</b><small>同一窗口里同时改两份文件</small></div></button>',
       '<div class="mwSep"></div>',
       '<div class="mwSec">独立窗口（并排放在桌面上对照看）</div>',
+      '<button type="button" id="cwMwRenameTabBtn"><div class="mIco">✎</div><div><b>重命名当前标签</b><small>双击顶部标签也可以直接改名（不改文件名）</small></div></button>',
       '<button type="button" id="cwMwDetachBtn"><div class="mIco">↗</div><div><b>当前标签拆出为独立窗口</b><small>把当前页签原封不动拿出来单独成窗</small></div></button>',
       '<button type="button" id="cwMwWinBtn"><div class="mIco">▢</div><div><b>新建空白独立窗口</b><small>另开一个全新的桌面窗口（编号递增，不重号）</small></div></button>',
       '<button type="button" id="cwMwWinHtmlBtn"><div class="mIco">↥</div><div><b>打开 HTML 到独立窗口…</b><small>在单独的新窗口里打开另一份课件</small></div></button>',
@@ -169,6 +185,7 @@
      document.body.appendChild(m);
      m.querySelector('#cwMwTabBtn').onclick=e=>{e.stopPropagation();closeWinMenu();createNewTab()};
      m.querySelector('#cwMwHtmlTabBtn').onclick=e=>{e.stopPropagation();closeWinMenu();openHtmlInNewTab()};
+     m.querySelector('#cwMwRenameTabBtn').onclick=e=>{e.stopPropagation();closeWinMenu();showRenameTabPrompt()};
      m.querySelector('#cwMwDetachBtn').onclick=e=>{e.stopPropagation();closeWinMenu();detachCurrentTabToWindow()};
      m.querySelector('#cwMwWinBtn').onclick=e=>{e.stopPropagation();closeWinMenu();openBlankInNewWindow()};
      m.querySelector('#cwMwWinHtmlBtn').onclick=e=>{e.stopPropagation();closeWinMenu();openHtmlInNewWindow()};
@@ -239,6 +256,7 @@
   openBlank:openBlankInNewWindow,
   openHtml:openHtmlInNewWindow,
   newTab:createNewTab,
+  renameTab:(name,tabId)=>hostReq('renameTabReq',{newName:name,tabId:tabId||''},5000),
   openInNewTab:async p=>hostReq('openInNewTabReq',{filePath:p||''},20000),
   detachTab:detachCurrentTabToWindow,
   getIdentity:()=>hostReq('getWindowIdentityReq',{},3000),
