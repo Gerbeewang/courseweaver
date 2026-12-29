@@ -1,13 +1,14 @@
-# 课件工作台
+# CourseWeaver · 课件工作台
 
-课件工作台是一个 Windows 桌面软件，用来编辑单文件 HTML 课件（比如 AI 生成的演示网页、Reveal / Slidev 导出的 HTML）。
+CourseWeaver（课件工作台）是一个 Windows 桌面软件，用来编辑单文件 HTML 课件（比如 AI 生成的演示网页、Reveal / Slidev 导出的 HTML）。
 
 你可以直接在页面上选中文字改字、拖动元素、圈选区域写批注，再让 AI 按批注修改；如果 AI 支持 MCP，它可以直接在你的工作台里改页面、加动画特效并自己截图看效果。软件用 C#（WinForms + WebView2）做窗口外壳，编辑器本身是 HTML/JS。
 
 > - **运行平台**：Windows 10 / 11（64 位）
 > - **运行要求**：系统装有 Microsoft Edge WebView2 Runtime（Windows 11 默认自带）。没有的话软件启动会提示，去[微软官网](https://developer.microsoft.com/microsoft-edge/webview2/)下载 **Evergreen Standalone Installer（x64）** 免费安装即可。
 > - **许可证**：MIT（详见 [LICENSE](LICENSE)）。
-> - **怎么获取软件**：本仓库当前未在 GitHub Releases 上传官方编译好的安装包。你可以 **从源码自行编译**（见下文，约 1~3 分钟），或向项目维护者/分享者索取编译好的 `课件工作台.exe`。软件没有安装向导，也不强制关联 `.html` 文件后缀（双击 `.html` 默认仍用你的浏览器打开），在软件里点「打开」或把文件拖进窗口即可。
+> - **直接下载免安装 EXE**：到 [GitHub Releases](https://github.com/yy1335574510/courseweaver/releases/latest) 下载最新的 `courseweaver-v*.zip`，解压后直接双击 `课件工作台.exe` 即可运行（单文件绿色版，无需安装 .NET，Windows 11 自带所需 WebView2 内核）。也可以自行 **从源码编译**（见下文）。
+> - **提示**：Windows 首次运行未签名的开源 EXE 可能弹出 SmartScreen「Windows 已保护你的电脑」提示，点击「更多信息」→「仍要运行」即可（不放心的话建议自己从源码编译）。软件不强制关联 `.html` 后缀（双击 `.html` 默认用浏览器打开），在软件里点「打开」或把文件拖进窗口即可。
 
 ![主编辑界面](docs/images/01-editor.png)
 
